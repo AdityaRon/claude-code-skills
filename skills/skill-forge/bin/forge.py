@@ -5,8 +5,9 @@
   forge.py draft ARCHETYPE NAME --question Q [--not-for TEXT] [--out DIR] [--force]
                                                  render a template into DIR (default <state>/drafts/NAME)
   forge.py verify DIR [--no-mutate]              the skill's tests, each listed mutation, then skill_lint
-  forge.py install DIR [--dest DIR] [--apply]    copy a verified skill to ~/.claude/skills/NAME or DEST;
-                                                 without --apply, print what would change
+  forge.py install DIR [--dest DIR] [--apply]    re-run the tests and mutations, then copy the skill to
+                                                 ~/.claude/skills/NAME or DEST; without --apply, print
+                                                 what would change
   forge.py compare DRAFT EXISTING [--run 'ARGS'] [--run-existing 'ARGS']
   forge.py compare --archetype ARCH EXISTING [...]
                                                  lint both side by side, the guards and subcommands each
@@ -30,8 +31,10 @@ install.sh puts them so they never sit under ~/.claude/skills and trigger.
 A draft carries its own copies of mask.py, python.sh, tests/run.py and
 tests/test_mask.py (and sqlguard.py with its test where the archetype runs
 SQL), so it installs one folder at a time. Rendering fails on any {{placeholder}}
-left over. install refuses the public harness clone and any skill skill_lint
-fails, and records the question the skill answers in <state>/inventory.md.
+left over. install refuses the public harness clone, any skill skill_lint
+fails and any whose tests or mutations fail now (a draft edited after verify
+cannot install on an old pass; the dry run checks too), and records the question
+the skill answers in <state>/inventory.md.
 """
 from __future__ import annotations
 
@@ -201,6 +204,9 @@ def install(d: Path, dest: Path | None, apply: bool) -> int:
     if dest.exists():
         emit(f"REFUSED: {dest} exists; remove it yourself or pass another --dest", err=True)
         return EXIT_REFUSED
+    if any(rc != 0 for _, rc, _, _ in run_checks(d, mutate=True)):
+        emit(f"REFUSED: tests or mutations fail; run forge.py verify {d}", err=True)
+        return EXIT_REFUSED
     files = sorted(str(p.relative_to(d)) for p in d.rglob("*") if p.is_file() and "__pycache__" not in p.parts)
     emit(header(target=str(dest), window="n/a: a copy of files as they are now", command=None, rows=len(files)))
     for f in files:
@@ -216,22 +222,28 @@ def install(d: Path, dest: Path | None, apply: bool) -> int:
     return EXIT_OK
 
 
-def verify(d: Path, mutate: bool) -> int:
+def run_checks(d: Path, mutate: bool):
+    """Yield (label, exit code, tally line, failing lines) for the skill's tests, then its mutations."""
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
     steps = [("tests", [sys.executable, "-B", "tests/run.py"])]
     if mutate:
         steps.append(("mutations", [sys.executable, "-B", "tests/run.py", "--mutate"]))
-    emit(header(target=str(d), window="n/a: runs the skill as it is now", rows=len(steps) + 1))
-    bad = 0
     for label, cmd in steps:
         p = subprocess.run(cmd, cwd=d, env=env, capture_output=True, text=True)
         tally = [ln for ln in p.stdout.splitlines() if ln.startswith("--- Results:")][-1:] or ["(no tally line)"]
-        emit(f"{label}: exit {p.returncode} {tally[0]}")
-        if p.returncode != 0:
+        bad = [ln for ln in (p.stdout + p.stderr).splitlines() if ln.startswith(("GREEN", "STALE", "NONE", "RED", "FAIL:", "ERROR:"))]
+        yield label, p.returncode, tally[0], bad
+
+
+def verify(d: Path, mutate: bool) -> int:
+    emit(header(target=str(d), window="n/a: runs the skill as it is now", rows=(2 if mutate else 1) + 1))
+    bad = 0
+    for label, rc, tally, lines in run_checks(d, mutate):
+        emit(f"{label}: exit {rc} {tally}")
+        if rc != 0:
             bad += 1
-            for ln in (p.stdout + p.stderr).splitlines():
-                if ln.startswith(("GREEN", "STALE", "NONE", "RED", "FAIL:", "ERROR:")):
-                    emit("  " + ln)
+            for ln in lines:
+                emit("  " + ln)
     res = skill_lint.lint(d)
     nfail = [k for k, r in res.items() if r.status == "FAIL"]
     emit(f"skill_lint: {'FAIL ' + ', '.join(nfail) if nfail else 'PASS'}")

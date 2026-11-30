@@ -1,8 +1,8 @@
 """Tests for forge.py. Every archetype renders to a skill whose own tests pass
 and which skill_lint passes with each engine check exercised; draft refuses
 leftover placeholders, bad names and a folder that is not a draft; install is
-a dry run without --apply, refuses the public harness and a skill the lint
-fails, and records the question in inventory.md.
+a dry run without --apply, refuses the public harness, a skill the lint fails and
+one whose tests or mutations fail now, and records the question in inventory.md.
 
 Mutations that must turn this file red:
   placeholders-left: forge.py: `    if left:` => `    if False:`
@@ -12,6 +12,13 @@ Mutations that must turn this file red:
   harness-allowed: forge.py: `    if harness:` => `    if False:`
   any-forge-toml-is-a-draft: forge.py: `if "archetype" not in (read_toml(out / "forge.toml") if (out / "forge.toml").is_file() else {}):` => `if not (out / "forge.toml").is_file():`
   lint-skipped: forge.py: `    if failing:` => `    if False:`
+  checks-skipped: forge.py: `    if any(rc != 0 for _, rc, _, _ in run_checks(d, mutate=True)):` => `    if False:`
+  checks-without-mutations: forge.py: `run_checks(d, mutate=True)):` => `run_checks(d, mutate=False)):`
+  checks-refusal-ok: forge.py: `run forge.py verify {d}", err=True)
+        return EXIT_REFUSED
+    files =` => `run forge.py verify {d}", err=True)
+        return EXIT_OK
+    files =`
   question-unrecorded: forge.py: `    record(name, m.get("question", "?"), m.get("archetype", "?"), dest)` => `    pass`
   non-draft-replaced: forge.py: `raise ValueError(f"{out} exists and is not a draft` => `print(f"{out}`
   bad-name-allowed: forge.py: `if not NAME.fullmatch(name):` => `if False:`
@@ -153,6 +160,12 @@ class RenderTest(unittest.TestCase):
 
 
 class InstallTest(unittest.TestCase):
+    def setUp(self):
+        # The skill's own tests and mutations take minutes; InstallChecksTest runs them for real on a small draft.
+        p = mock.patch.object(forge, "run_checks", lambda d, mutate: iter([("tests", 0, "", []), ("mutations", 0, "", [])]))
+        p.start()
+        self.addCleanup(p.stop)
+
     def draft(self, tmp: Path) -> Path:
         return forge.draft("metrics-query", "job-latency", "why is this job slow", out=tmp / "draft" / "job-latency")
 
@@ -204,6 +217,107 @@ class InstallTest(unittest.TestCase):
         self.assertEqual(lines[0], f"# target:  {tmp / 'skills' / 'job-latency'}")
         self.assertEqual(lines[1], "# window:  n/a: a copy of files as they are now")
         self.assertEqual(lines[4], "# partial: no")
+
+
+MINI_TEST = '''"""Tests for alert_triage.py: it reads its own source, so one test and one mutation cover it.
+
+Mutations that must turn this file red:
+  rules-ignored: alert_triage.py: `if unmatched or not plans:` => `if not plans:`
+"""
+import unittest
+from pathlib import Path
+
+SRC = (Path(__file__).resolve().parent.parent / "bin" / "alert_triage.py").read_text()
+
+
+class T(unittest.TestCase):
+    def test_rule(self):
+        self.assertIn("if unmatched or not plans:", SRC)
+        self.assertEqual({value}, 1)
+
+    # Names the lint looks for; the bodies are not the point of this fixture.
+    def test_guard_absent(self): pass
+    def test_guard_wrong_target(self): pass
+    def test_guard_window(self): pass
+    def test_golden_provenance(self): pass
+    def test_mask_planted(self): pass
+
+
+if __name__ == "__main__":
+    unittest.main()
+'''
+
+MINI_MASK_TEST = '''"""Tests for mask.py, cut down to one.
+
+Mutations that must turn this file red:
+  masker-gone: mask.py: `def masker() -> Masker:` => `def masker2() -> Masker:`
+"""
+import unittest
+from pathlib import Path
+
+
+class T(unittest.TestCase):
+    def test_masker(self):
+        self.assertIn("def masker() -> Masker:", (Path(__file__).resolve().parent.parent / "bin" / "mask.py").read_text())
+
+
+if __name__ == "__main__":
+    unittest.main()
+'''
+
+
+class InstallChecksTest(unittest.TestCase):
+    """install runs the skill's tests and mutations itself, on a draft cut down to one test and one mutation."""
+
+    def mini(self, tmp: Path, value: str = "1") -> Path:
+        d = forge.draft("runbook", "alert-triage", "what does this alert mean", out=tmp / "draft" / "alert-triage")
+        (d / "tests" / "test_mask.py").write_text(MINI_MASK_TEST)
+        (d / "tests" / "test_alert_triage.py").write_text(MINI_TEST.format(value=value))
+        return d
+
+    def test_a_draft_whose_tests_pass_installs(self):
+        with Tmp() as tmp:
+            d = self.mini(tmp)
+            # An unpatched run_checks sees a draft that passes its tests and kills its one mutation.
+            self.assertEqual([(l, rc) for l, rc, _, _ in forge.run_checks(d, True)], [("tests", 0), ("mutations", 0)])
+            rc, out, err = quiet(forge.install, d, tmp / "skills" / "alert-triage", True)
+            self.assertEqual((rc, err), (0, ""), out)
+            self.assertTrue((tmp / "skills" / "alert-triage" / "bin" / "alert_triage.py").is_file())
+
+    def test_a_failing_test_is_refused_and_copies_nothing(self):
+        with Tmp() as tmp:
+            d = self.mini(tmp, value="2")
+            for apply in (False, True):
+                rc, out, err = quiet(forge.install, d, tmp / "skills" / "alert-triage", apply)
+                self.assertEqual(rc, 5)
+                self.assertIn(f"REFUSED: tests or mutations fail; run forge.py verify {d}", err)
+                self.assertNotIn("would copy", out)
+                self.assertFalse((tmp / "skills").exists())
+                self.assertFalse((tmp / "state" / "inventory.md").exists())
+
+    def test_a_mutation_that_survives_is_refused(self):
+        with Tmp() as tmp:
+            # The listed change is no change: the tests stay green on it, as on a rule they cannot see.
+            d = self.mini(tmp)
+            t = d / "tests" / "test_alert_triage.py"
+            t.write_text(t.read_text().replace("=> `if not plans:`", "=> `if unmatched or not plans:`"))
+            self.assertEqual([rc for _, rc, _, _ in forge.run_checks(d, True)], [0, 1])
+            rc, out, err = quiet(forge.install, d, tmp / "skills" / "alert-triage", True)
+            self.assertEqual(rc, 5)
+            self.assertIn("REFUSED: tests or mutations fail", err)
+            self.assertFalse((tmp / "skills").exists())
+
+    def test_verify_output_for_a_passing_draft(self):
+        with Tmp() as tmp:
+            d = self.mini(tmp)
+            rc, out, _ = quiet(forge.verify, d, True)
+        self.assertEqual(rc, 0, out)
+        lines = out.splitlines()
+        self.assertEqual(lines[0], f"# target:  {d}")
+        self.assertEqual(lines[5:], ["tests: exit 0 --- Results: 7 passed, 0 failed ---",
+                                     "mutations: exit 0 --- Results: 2 passed, 0 failed ---",
+                                     "skill_lint: PASS",
+                                     "verified offline. Before install, run the engine on the real target with the user present and inject each guard's fault (SKILL.md step 5)."])
 
 
 class MaskTest(unittest.TestCase):
