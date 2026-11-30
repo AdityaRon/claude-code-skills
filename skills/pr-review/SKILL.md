@@ -1,6 +1,6 @@
 ---
 name: pr-review
-description: How to write a PR review, return or delegate one, announce it, answer review comments, and request review. Sets the review's shape and blocking bar; use with /code-review, not instead of it. Use when reviewing a pull request, reviewing as a subagent, replying to a reviewer or review thread, deferring a review ask, marking a PR ready, or asking someone to review.
+description: How to write, return or delegate a PR review, answer review comments, and request review. Use when reviewing a pull request (yourself or as a subagent), replying to a reviewer or review thread, deferring a review ask, marking a PR ready, or asking someone to review.
 ---
 
 # Reviews and review threads
