@@ -9,11 +9,14 @@ description: How to write a PR review, answer review comments, and request revie
 
 - The repo's own review rules win. If the target repo records a review format
   (for example `.claude/rules/pr-and-review.md`), read it from `origin/main` and
-  follow it; a session launched outside the repo never auto-loads it. The shape
-  below is the fallback for a repo with none.
+  follow it; a session launched outside the repo never auto-loads it. The same
+  goes for path-scoped rules (`.claude/rules/` files with `paths:`, the repo's
+  or the user's own): read those whose paths match the diff. The shape below is
+  the fallback for a repo with none.
 - Shape: open on the sources actually read, not the diff. Bold lead-ins for what
   you chased down, each citing `file`:line. Asks numbered and ranked, non-blocking
-  unless the next bullet says otherwise; "Nit:" for trivia; "Pre-existing:" for
+  unless a bullet below makes them `[blocking]`; `[question]` for an ask that
+  wants an answer, not a change; "Nit:" for trivia; "Pre-existing:" for
   what is inherited, not introduced, which never blocks. Close "Net: approving"
   only on a review submitted as an approval the user granted, when no ask
   blocks; a comment review carries findings only.
@@ -32,6 +35,23 @@ description: How to write a PR review, answer review comments, and request revie
 - For a changed signature, shared type, config key or env var, grep its other
   users before posting. A caller the diff does not touch is where the change
   breaks, and a `file`:line to cite.
+- List every setting the diff changes beyond its stated purpose. One that
+  reaches past the feature (an engine or runtime setting, a shared library
+  default, a fleet-wide flag, a cache or executor setting) changes behaviour
+  for owners who never see the PR. It is a `[blocking]` ask until its cost is
+  measured (a number, not an expectation) and its owner has agreed.
+- A delegated review (a subagent or another session) never marks such a change
+  approvable. Hand the approver each shared setting it changes, in plain
+  words: a config line among feature lines gets approved unread.
+- New control flow (retries, backoff, timeouts, extra branches) added to
+  callback, promise or future-chained code: ask whether that style still fits.
+  Nested or chained continuations where the language has a plain sequential
+  form (a loop on a worker thread, async/await) are a `[blocking]` ask with
+  the simpler shape sketched, even when behaviour is right and tests pass:
+  merged as is, it gets rewritten. Other readability asks stay non-blocking.
+- A workaround for an upstream bug or a limit owned elsewhere (a rate cap, a
+  concurrency limit, a timeout) is scoped to only what needs it, with the
+  upstream fix named and linked in the PR body. No link is a `[question]`.
 - Read every review and inline thread already on the PR first. Leave out what
   another reviewer raised; where you would add to it, reply on their thread
   instead. A finding raised twice costs the author a second answer.
