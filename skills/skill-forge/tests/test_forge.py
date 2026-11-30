@@ -2,7 +2,7 @@
 and which skill_lint passes with each engine check exercised; draft refuses
 leftover placeholders, bad names and a folder that is not a draft; install is
 a dry run without --apply, refuses the public harness, a skill the lint fails and
-one whose tests or mutations fail now, and records the question in inventory.md.
+a draft that differs from its last passing verify, and records the question in inventory.md.
 
 Mutations that must turn this file red:
   placeholders-left: forge.py: `    if left:` => `    if False:`
@@ -12,13 +12,22 @@ Mutations that must turn this file red:
   harness-allowed: forge.py: `    if harness:` => `    if False:`
   any-forge-toml-is-a-draft: forge.py: `if "archetype" not in (read_toml(out / "forge.toml") if (out / "forge.toml").is_file() else {}):` => `if not (out / "forge.toml").is_file():`
   lint-skipped: forge.py: `    if failing:` => `    if False:`
-  checks-skipped: forge.py: `    if any(rc != 0 for _, rc, _, _ in run_checks(d, mutate=True)):` => `    if False:`
-  checks-without-mutations: forge.py: `run_checks(d, mutate=True)):` => `run_checks(d, mutate=False)):`
-  checks-refusal-ok: forge.py: `run forge.py verify {d}", err=True)
-        return EXIT_REFUSED
-    files =` => `run forge.py verify {d}", err=True)
-        return EXIT_OK
-    files =`
+  stamp-ignored: forge.py: `    if have != want:` => `    if False:`
+  stamp-ignores-paths: forge.py: `h.update(f.encode() + b"\\0" + (d / f).read_bytes() + b"\\0")` => `h.update((d / f).read_bytes() + b"\\0")`
+  stamp-on-failed-verify: forge.py: `    if bad or not mutate:
+        stamp.unlink(missing_ok=True)
+    else:` => `    if not mutate:
+        stamp.unlink(missing_ok=True)
+    else:`
+  stamp-on-no-mutate: forge.py: `    if bad or not mutate:
+        stamp.unlink(missing_ok=True)
+    else:` => `    if bad:
+        stamp.unlink(missing_ok=True)
+    else:`
+  missing-stamp-matches: forge.py: `if stamp_path(d).is_file() else None` => `if stamp_path(d).is_file() else want`
+  old-stamp-kept: forge.py: `        stamp.unlink(missing_ok=True)
+    else:` => `        pass
+    else:`
   question-unrecorded: forge.py: `    record(name, m.get("question", "?"), m.get("archetype", "?"), dest)` => `    pass`
   non-draft-replaced: forge.py: `raise ValueError(f"{out} exists and is not a draft` => `print(f"{out}`
   bad-name-allowed: forge.py: `if not NAME.fullmatch(name):` => `if False:`
@@ -86,6 +95,14 @@ def quiet(fn, *a, **kw):
     with redirect_stdout(out), redirect_stderr(err):
         rc = fn(*a, **kw)
     return rc, out.getvalue(), err.getvalue()
+
+
+def verify_stubbed(d: Path, mutate: bool = True, passing: bool = True):
+    """forge.verify with the skill's own tests stubbed (they take minutes): lint and the stamp are real."""
+    rc = 0 if passing else 1
+    steps = [("tests", rc, "", [])] + ([("mutations", 0, "", [])] if mutate else [])
+    with mock.patch.object(forge, "run_checks", lambda d, mutate: iter(steps)):
+        return quiet(forge.verify, d, mutate)
 
 
 class RenderTest(unittest.TestCase):
@@ -160,14 +177,10 @@ class RenderTest(unittest.TestCase):
 
 
 class InstallTest(unittest.TestCase):
-    def setUp(self):
-        # The skill's own tests and mutations take minutes; InstallChecksTest runs them for real on a small draft.
-        p = mock.patch.object(forge, "run_checks", lambda d, mutate: iter([("tests", 0, "", []), ("mutations", 0, "", [])]))
-        p.start()
-        self.addCleanup(p.stop)
-
     def draft(self, tmp: Path) -> Path:
-        return forge.draft("metrics-query", "job-latency", "why is this job slow", out=tmp / "draft" / "job-latency")
+        d = forge.draft("metrics-query", "job-latency", "why is this job slow", out=tmp / "draft" / "job-latency")
+        verify_stubbed(d)
+        return d
 
     def test_install_is_a_dry_run_without_apply(self):
         with Tmp() as tmp:
@@ -267,57 +280,118 @@ if __name__ == "__main__":
 
 
 class InstallChecksTest(unittest.TestCase):
-    """install runs the skill's tests and mutations itself, on a draft cut down to one test and one mutation."""
+    """install installs only a draft whose files still match its last passing verify."""
+    REFUSAL = "changed since its last passing verify (or never passed one); run forge.py verify"
 
-    def mini(self, tmp: Path, value: str = "1") -> Path:
-        d = forge.draft("runbook", "alert-triage", "what does this alert mean", out=tmp / "draft" / "alert-triage")
-        (d / "tests" / "test_mask.py").write_text(MINI_MASK_TEST)
-        (d / "tests" / "test_alert_triage.py").write_text(MINI_TEST.format(value=value))
-        return d
+    def draft(self, tmp: Path) -> Path:
+        return forge.draft("metrics-query", "job-latency", "why is this job slow", out=tmp / "draft" / "job-latency")
 
-    def test_a_draft_whose_tests_pass_installs(self):
+    def refused(self, tmp: Path, d: Path, why: str):
+        for apply in (False, True):
+            rc, out, err = quiet(forge.install, d, tmp / "skills" / "job-latency", apply)
+            self.assertEqual(rc, 5, why)
+            self.assertIn(self.REFUSAL, err, why)
+            self.assertNotIn("would copy", out)
+        self.assertFalse((tmp / "skills").exists(), why)
+        self.assertFalse((tmp / "state" / "inventory.md").exists(), why)
+
+    def test_a_passing_verify_then_install_proceeds(self):
         with Tmp() as tmp:
-            d = self.mini(tmp)
-            # An unpatched run_checks sees a draft that passes its tests and kills its one mutation.
-            self.assertEqual([(l, rc) for l, rc, _, _ in forge.run_checks(d, True)], [("tests", 0), ("mutations", 0)])
-            rc, out, err = quiet(forge.install, d, tmp / "skills" / "alert-triage", True)
+            d = self.draft(tmp)
+            self.assertEqual(verify_stubbed(d)[0], 0)
+            rc, out, err = quiet(forge.install, d, tmp / "skills" / "job-latency", True)
             self.assertEqual((rc, err), (0, ""), out)
-            self.assertTrue((tmp / "skills" / "alert-triage" / "bin" / "alert_triage.py").is_file())
+            self.assertTrue((tmp / "skills" / "job-latency" / "bin" / "job_latency.py").is_file())
 
-    def test_a_failing_test_is_refused_and_copies_nothing(self):
+    def test_a_draft_never_verified_is_refused(self):
         with Tmp() as tmp:
-            d = self.mini(tmp, value="2")
-            for apply in (False, True):
-                rc, out, err = quiet(forge.install, d, tmp / "skills" / "alert-triage", apply)
-                self.assertEqual(rc, 5)
-                self.assertIn(f"REFUSED: tests or mutations fail; run forge.py verify {d}", err)
-                self.assertNotIn("would copy", out)
-                self.assertFalse((tmp / "skills").exists())
-                self.assertFalse((tmp / "state" / "inventory.md").exists())
+            self.refused(tmp, self.draft(tmp), "never verified")
 
-    def test_a_mutation_that_survives_is_refused(self):
+    def test_one_changed_byte_is_refused(self):
         with Tmp() as tmp:
-            # The listed change is no change: the tests stay green on it, as on a rule they cannot see.
-            d = self.mini(tmp)
-            t = d / "tests" / "test_alert_triage.py"
-            t.write_text(t.read_text().replace("=> `if not plans:`", "=> `if unmatched or not plans:`"))
-            self.assertEqual([rc for _, rc, _, _ in forge.run_checks(d, True)], [0, 1])
-            rc, out, err = quiet(forge.install, d, tmp / "skills" / "alert-triage", True)
-            self.assertEqual(rc, 5)
-            self.assertIn("REFUSED: tests or mutations fail", err)
-            self.assertFalse((tmp / "skills").exists())
+            d = self.draft(tmp)
+            verify_stubbed(d)
+            f = d / "bin" / "job_latency.py"
+            f.write_bytes(f.read_bytes() + b"#")
+            self.refused(tmp, d, "one byte")
 
-    def test_verify_output_for_a_passing_draft(self):
+    def test_an_added_removed_or_renamed_file_is_refused(self):
         with Tmp() as tmp:
-            d = self.mini(tmp)
+            d = self.draft(tmp)
+            verify_stubbed(d)
+            (d / "notes.txt").write_text("same")
+            self.refused(tmp, d, "added")
+            verify_stubbed(d)
+            (d / "notes.txt").rename(d / "notes2.txt")   # same contents, another path
+            self.refused(tmp, d, "renamed")
+            (d / "notes2.txt").rename(d / "notes.txt")
+            self.assertEqual(quiet(forge.install, d, tmp / "skills" / "job-latency", False)[0], 0)
+            (d / "notes.txt").unlink()
+            self.refused(tmp, d, "removed")
+
+    def test_verify_without_mutations_records_nothing(self):
+        with Tmp() as tmp:
+            d = self.draft(tmp)
+            self.assertEqual(verify_stubbed(d, mutate=False)[0], 0)
+            self.assertFalse(forge.stamp_path(d).exists())
+            self.refused(tmp, d, "no-mutate")
+
+    def test_a_failing_verify_removes_the_stamp(self):
+        with Tmp() as tmp:
+            d = self.draft(tmp)
+            verify_stubbed(d)
+            self.assertTrue(forge.stamp_path(d).is_file())
+            self.assertEqual(verify_stubbed(d, passing=False)[0], 1)
+            self.assertFalse(forge.stamp_path(d).exists())
+            self.refused(tmp, d, "failed after passed")
+
+    def test_a_failing_no_mutate_verify_removes_the_stamp(self):
+        with Tmp() as tmp:
+            d = self.draft(tmp)
+            verify_stubbed(d)
+            verify_stubbed(d, mutate=False, passing=False)
+            self.assertFalse(forge.stamp_path(d).exists())
+
+    def test_only_pycache_changing_still_installs(self):
+        with Tmp() as tmp:
+            d = self.draft(tmp)
+            verify_stubbed(d)
+            (d / "bin" / "__pycache__").mkdir()
+            (d / "bin" / "__pycache__" / "x.pyc").write_bytes(b"1")
+            rc, out, err = quiet(forge.install, d, tmp / "skills" / "job-latency", True)
+            self.assertEqual(rc, 0, err)
+
+    def test_the_stamp_is_outside_the_draft_and_the_installed_copy(self):
+        with Tmp() as tmp:
+            d = self.draft(tmp)
+            verify_stubbed(d)
+            stamp = forge.stamp_path(d)
+            self.assertTrue(stamp.is_file())
+            self.assertNotIn(d.resolve(), stamp.resolve().parents)
+            quiet(forge.install, d, tmp / "skills" / "job-latency", True)
+            self.assertEqual([p for p in (tmp / "skills" / "job-latency").rglob("*") if p.is_file() and p.read_text(errors="ignore").strip() == stamp.read_text().strip()], [])
+
+    def test_a_real_verify_end_to_end_then_install(self):
+        # Runs the skill's own tests and mutations, on a draft cut to one test and one mutation.
+        with Tmp() as tmp:
+            d = forge.draft("runbook", "alert-triage", "what does this alert mean", out=tmp / "draft" / "alert-triage")
+            (d / "tests" / "test_mask.py").write_text(MINI_MASK_TEST)
+            (d / "tests" / "test_alert_triage.py").write_text(MINI_TEST.format(value="1"))
             rc, out, _ = quiet(forge.verify, d, True)
-        self.assertEqual(rc, 0, out)
-        lines = out.splitlines()
-        self.assertEqual(lines[0], f"# target:  {d}")
-        self.assertEqual(lines[5:], ["tests: exit 0 --- Results: 7 passed, 0 failed ---",
-                                     "mutations: exit 0 --- Results: 2 passed, 0 failed ---",
-                                     "skill_lint: PASS",
-                                     "verified offline. Before install, run the engine on the real target with the user present and inject each guard's fault (SKILL.md step 5)."])
+            self.assertEqual(rc, 0, out)
+            lines = out.splitlines()
+            self.assertEqual(lines[5:], ["tests: exit 0 --- Results: 7 passed, 0 failed ---",
+                                         "mutations: exit 0 --- Results: 2 passed, 0 failed ---",
+                                         "skill_lint: PASS",
+                                         "verified offline. Before install, run the engine on the real target with the user present and inject each guard's fault (SKILL.md step 5)."])
+            self.assertEqual(quiet(forge.install, d, tmp / "skills" / "alert-triage", True)[0], 0)
+            (d / "bin" / "alert_triage.py").write_text((d / "bin" / "alert_triage.py").read_text() + "\n")
+            self.refused_real(tmp, d)
+
+    def refused_real(self, tmp: Path, d: Path):
+        rc, _, err = quiet(forge.install, d, tmp / "skills2" / "alert-triage", False)
+        self.assertEqual(rc, 5)
+        self.assertIn(self.REFUSAL, err)
 
 
 class MaskTest(unittest.TestCase):

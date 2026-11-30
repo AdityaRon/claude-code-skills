@@ -4,8 +4,9 @@
   forge.py list                                  the archetypes, their guards and write verbs
   forge.py draft ARCHETYPE NAME --question Q [--not-for TEXT] [--out DIR] [--force]
                                                  render a template into DIR (default <state>/drafts/NAME)
-  forge.py verify DIR [--no-mutate]              the skill's tests, each listed mutation, then skill_lint
-  forge.py install DIR [--dest DIR] [--apply]    re-run the tests and mutations, then copy the skill to
+  forge.py verify DIR [--no-mutate]              the skill's tests, each listed mutation, then skill_lint;
+                                                 a full pass records a hash of the draft's files
+  forge.py install DIR [--dest DIR] [--apply]    copy a draft that still matches its last passing verify to
                                                  ~/.claude/skills/NAME or DEST; without --apply, print
                                                  what would change
   forge.py compare DRAFT EXISTING [--run 'ARGS'] [--run-existing 'ARGS']
@@ -32,13 +33,14 @@ A draft carries its own copies of mask.py, python.sh, tests/run.py and
 tests/test_mask.py (and sqlguard.py with its test where the archetype runs
 SQL), so it installs one folder at a time. Rendering fails on any {{placeholder}}
 left over. install refuses the public harness clone, any skill skill_lint
-fails and any whose tests or mutations fail now (a draft edited after verify
-cannot install on an old pass; the dry run checks too), and records the question
+fails and any draft whose files differ from its last passing verify (the
+hash is kept in <state>/verified, outside the draft; the dry run checks too), and records the question
 the skill answers in <state>/inventory.md.
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -188,6 +190,22 @@ def record(name: str, question: str, arch: str, dest: Path) -> Path:
     return inv
 
 
+def draft_files(d: Path) -> list[str]:
+    return sorted(str(p.relative_to(d)) for p in d.rglob("*") if p.is_file() and "__pycache__" not in p.parts)
+
+
+def fingerprint(d: Path) -> str:
+    """sha256 over the files install copies: each relative path and its contents, sorted."""
+    h = hashlib.sha256()
+    for f in draft_files(d):
+        h.update(f.encode() + b"\0" + (d / f).read_bytes() + b"\0")
+    return h.hexdigest()
+
+
+def stamp_path(d: Path) -> Path:
+    return state_dir() / "verified" / hashlib.sha256(str(d.resolve()).encode()).hexdigest()
+
+
 def install(d: Path, dest: Path | None, apply: bool) -> int:
     m = read_toml(d / "forge.toml")
     name = m.get("name") or d.name
@@ -204,10 +222,12 @@ def install(d: Path, dest: Path | None, apply: bool) -> int:
     if dest.exists():
         emit(f"REFUSED: {dest} exists; remove it yourself or pass another --dest", err=True)
         return EXIT_REFUSED
-    if any(rc != 0 for _, rc, _, _ in run_checks(d, mutate=True)):
-        emit(f"REFUSED: tests or mutations fail; run forge.py verify {d}", err=True)
+    want = fingerprint(d)
+    have = stamp_path(d).read_text().strip() if stamp_path(d).is_file() else None
+    if have != want:
+        emit(f"REFUSED: {d} changed since its last passing verify (or never passed one); run forge.py verify {d}", err=True)
         return EXIT_REFUSED
-    files = sorted(str(p.relative_to(d)) for p in d.rglob("*") if p.is_file() and "__pycache__" not in p.parts)
+    files = draft_files(d)
     emit(header(target=str(dest), window="n/a: a copy of files as they are now", command=None, rows=len(files)))
     for f in files:
         emit(f"{'copy' if apply else 'would copy'} {f}")
@@ -238,6 +258,7 @@ def run_checks(d: Path, mutate: bool):
 def verify(d: Path, mutate: bool) -> int:
     emit(header(target=str(d), window="n/a: runs the skill as it is now", rows=(2 if mutate else 1) + 1))
     bad = 0
+    fp = fingerprint(d)
     for label, rc, tally, lines in run_checks(d, mutate):
         emit(f"{label}: exit {rc} {tally}")
         if rc != 0:
@@ -250,6 +271,12 @@ def verify(d: Path, mutate: bool) -> int:
     for k in nfail:
         emit(f"  {k} {res[k].detail}")
     bad += bool(nfail)
+    stamp = stamp_path(d)
+    if bad or not mutate:
+        stamp.unlink(missing_ok=True)
+    else:
+        stamp.parent.mkdir(parents=True, exist_ok=True)
+        stamp.write_text(fp + "\n")
     emit("verified offline. Before install, run the engine on the real target with the user present and inject each guard's fault (SKILL.md step 5)."
          if not bad else f"{bad} step(s) failed")
     return 1 if bad else EXIT_OK
