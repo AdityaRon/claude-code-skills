@@ -4,9 +4,11 @@
   forge.py list                                  the archetypes, their guards and write verbs
   forge.py draft ARCHETYPE NAME --question Q [--not-for TEXT] [--out DIR] [--force]
                                                  render a template into DIR (default <state>/drafts/NAME)
-  forge.py verify DIR [--no-mutate]              the skill's tests, each listed mutation, then skill_lint
-  forge.py install DIR [--dest DIR] [--apply]    copy a verified skill to ~/.claude/skills/NAME or DEST;
-                                                 without --apply, print what would change
+  forge.py verify DIR [--no-mutate]              the skill's tests, each listed mutation, then skill_lint;
+                                                 a full pass records a hash of the draft's files
+  forge.py install DIR [--dest DIR] [--apply]    copy a draft that still matches its last passing verify to
+                                                 ~/.claude/skills/NAME or DEST; without --apply, print
+                                                 what would change
   forge.py compare DRAFT EXISTING [--run 'ARGS'] [--run-existing 'ARGS']
   forge.py compare --archetype ARCH EXISTING [...]
                                                  lint both side by side, the guards and subcommands each
@@ -30,12 +32,15 @@ install.sh puts them so they never sit under ~/.claude/skills and trigger.
 A draft carries its own copies of mask.py, python.sh, tests/run.py and
 tests/test_mask.py (and sqlguard.py with its test where the archetype runs
 SQL), so it installs one folder at a time. Rendering fails on any {{placeholder}}
-left over. install refuses the public harness clone and any skill skill_lint
-fails, and records the question the skill answers in <state>/inventory.md.
+left over. install refuses the public harness clone, any skill skill_lint
+fails and any draft whose files differ from its last passing verify (the
+hash is kept in <state>/verified, outside the draft; the dry run checks too), and records the question
+the skill answers in <state>/inventory.md.
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -185,6 +190,22 @@ def record(name: str, question: str, arch: str, dest: Path) -> Path:
     return inv
 
 
+def draft_files(d: Path) -> list[str]:
+    return sorted(str(p.relative_to(d)) for p in d.rglob("*") if p.is_file() and "__pycache__" not in p.parts)
+
+
+def fingerprint(d: Path) -> str:
+    """sha256 over the files install copies: each relative path and its contents, sorted."""
+    h = hashlib.sha256()
+    for f in draft_files(d):
+        h.update(f.encode() + b"\0" + (d / f).read_bytes() + b"\0")
+    return h.hexdigest()
+
+
+def stamp_path(d: Path) -> Path:
+    return state_dir() / "verified" / hashlib.sha256(str(d.resolve()).encode()).hexdigest()
+
+
 def install(d: Path, dest: Path | None, apply: bool) -> int:
     m = read_toml(d / "forge.toml")
     name = m.get("name") or d.name
@@ -201,7 +222,12 @@ def install(d: Path, dest: Path | None, apply: bool) -> int:
     if dest.exists():
         emit(f"REFUSED: {dest} exists; remove it yourself or pass another --dest", err=True)
         return EXIT_REFUSED
-    files = sorted(str(p.relative_to(d)) for p in d.rglob("*") if p.is_file() and "__pycache__" not in p.parts)
+    want = fingerprint(d)
+    have = stamp_path(d).read_text().strip() if stamp_path(d).is_file() else None
+    if have != want:
+        emit(f"REFUSED: {d} changed since its last passing verify (or never passed one); run forge.py verify {d}", err=True)
+        return EXIT_REFUSED
+    files = draft_files(d)
     emit(header(target=str(dest), window="n/a: a copy of files as they are now", command=None, rows=len(files)))
     for f in files:
         emit(f"{'copy' if apply else 'would copy'} {f}")
@@ -216,28 +242,41 @@ def install(d: Path, dest: Path | None, apply: bool) -> int:
     return EXIT_OK
 
 
-def verify(d: Path, mutate: bool) -> int:
+def run_checks(d: Path, mutate: bool):
+    """Yield (label, exit code, tally line, failing lines) for the skill's tests, then its mutations."""
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
     steps = [("tests", [sys.executable, "-B", "tests/run.py"])]
     if mutate:
         steps.append(("mutations", [sys.executable, "-B", "tests/run.py", "--mutate"]))
-    emit(header(target=str(d), window="n/a: runs the skill as it is now", rows=len(steps) + 1))
-    bad = 0
     for label, cmd in steps:
         p = subprocess.run(cmd, cwd=d, env=env, capture_output=True, text=True)
         tally = [ln for ln in p.stdout.splitlines() if ln.startswith("--- Results:")][-1:] or ["(no tally line)"]
-        emit(f"{label}: exit {p.returncode} {tally[0]}")
-        if p.returncode != 0:
+        bad = [ln for ln in (p.stdout + p.stderr).splitlines() if ln.startswith(("GREEN", "STALE", "NONE", "RED", "FAIL:", "ERROR:"))]
+        yield label, p.returncode, tally[0], bad
+
+
+def verify(d: Path, mutate: bool) -> int:
+    emit(header(target=str(d), window="n/a: runs the skill as it is now", rows=(2 if mutate else 1) + 1))
+    bad = 0
+    fp = fingerprint(d)
+    for label, rc, tally, lines in run_checks(d, mutate):
+        emit(f"{label}: exit {rc} {tally}")
+        if rc != 0:
             bad += 1
-            for ln in (p.stdout + p.stderr).splitlines():
-                if ln.startswith(("GREEN", "STALE", "NONE", "RED", "FAIL:", "ERROR:")):
-                    emit("  " + ln)
+            for ln in lines:
+                emit("  " + ln)
     res = skill_lint.lint(d)
     nfail = [k for k, r in res.items() if r.status == "FAIL"]
     emit(f"skill_lint: {'FAIL ' + ', '.join(nfail) if nfail else 'PASS'}")
     for k in nfail:
         emit(f"  {k} {res[k].detail}")
     bad += bool(nfail)
+    stamp = stamp_path(d)
+    if bad or not mutate:
+        stamp.unlink(missing_ok=True)
+    else:
+        stamp.parent.mkdir(parents=True, exist_ok=True)
+        stamp.write_text(fp + "\n")
     emit("verified offline. Before install, run the engine on the real target with the user present and inject each guard's fault (SKILL.md step 5)."
          if not bad else f"{bad} step(s) failed")
     return 1 if bad else EXIT_OK

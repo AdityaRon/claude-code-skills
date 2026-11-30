@@ -57,10 +57,13 @@ included, is in `~/.local/state/skill-forge/`.
 6. **Install.** `PY F/forge.py install DIR` prints the copy; `--apply` copies
    to `~/.claude/skills/NAME` (or `--dest`, a work repo the user names) and
    records the question in `inventory.md`. It refuses the public harness clone
-   and any skill the lint fails.
+   and any skill the lint fails. It refuses a draft that changed since its last
+   passing verify, so an edit after step 5 cannot install on an old pass.
 7. **Maintain.** When a session hits a new trap with a drafted skill, the fix
    goes into its engine as a guard with a test and a mutation, plus one Gotchas
-   line. A memory alone is not a fix.
+   line. A memory alone is not a fix. Change a skill's text only for a trap its
+   current text would not have prevented. When the text already said so and the
+   session ignored it, change nothing. Replace the line; do not add one beside it.
 
 ## Archetypes
 
