@@ -23,7 +23,15 @@ description: How to write a PR review, answer review comments, and request revie
   wrong answer marked complete (a paged read that reports nothing truncated after
   it stopped early), is a `[blocking]` ask: it holds the approval until answered.
   Before posting a blocking ask, try to disprove it: read the caller, run the
-  case if you can. A second agent to disprove it only when asked.
+  case if you can, and `git log -S` the line you would call a bug, since a commit
+  or an existing test may have chosen it. A second agent to disprove it only when
+  asked.
+- A test the PR adds as proof of a fix: run it against the base, or ask for the
+  red run. One never seen red is not coverage. Also an ask: a test that asserts
+  only that a mock was called, and a test deleted while the code it covered stays.
+- For a changed signature, shared type, config key or env var, grep its other
+  users before posting. A caller the diff does not touch is where the change
+  breaks, and a `file`:line to cite.
 - Read every review and inline thread already on the PR first. Leave out what
   another reviewer raised; where you would add to it, reply on their thread
   instead. A finding raised twice costs the author a second answer.
@@ -57,7 +65,7 @@ description: How to write a PR review, answer review comments, and request revie
   (prompt, docstring, comment, PR body) that some branch breaks, or a test
   asserting that gap; a parse-and-reserialize path that can lose values
   (integers above 2^53); prose and code that disagree. Mutate the tests the PR
-  adds. An adversarial `/code-review` is a full extra pass: offer it in the
+  adds; for a fix, that means reverting the fix. An adversarial `/code-review` is a full extra pass: offer it in the
   handoff, run it only when asked.
 - Ready for review implies assigning the reviewer.
 - One terse request for every open PR.
