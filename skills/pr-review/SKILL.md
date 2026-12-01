@@ -101,9 +101,11 @@ description: How to write, return or delegate a PR review, answer review comment
 
 - Before marking a PR ready, or opening one as ready, delegate one review
   of base..head to a fresh-context subagent (see "Delegated review"). Skip
-  it when the diff changes only docs or comments (a prompt or instruction
-  file is code), generated files or a version pin, and say so in the
-  handoff.
+  it, and say so in the handoff, when the diff changes only docs or
+  comments (a prompt or instruction file is code), generated files, a
+  version pin, or tests with none deleted; or when a fresh-context review
+  (delegated, `/code-review`, a second agent) already read this head. If
+  one read an earlier head, delegate only the commits since.
 - Answer every finding before asking anyone: change the code, with a test
   that fails without the change; or disprove it, citing `file`:line, in
   the handoff only; or accept it in one PR-body line saying why. A comment
