@@ -1,6 +1,6 @@
 ---
 name: pr-review
-description: How to write, return or delegate a PR review, answer review comments, and request review. Use when reviewing a pull request (yourself or as a subagent), replying to a reviewer or review thread, deferring a review ask, marking a PR ready, or asking someone to review.
+description: How to write, return or delegate a PR review, answer review comments, and request review. Use when reviewing a pull request (yourself or as a subagent), replying to a reviewer or review thread, deferring a review ask, opening a PR as ready or marking one ready, or asking someone to review.
 ---
 
 # Reviews and review threads
@@ -75,8 +75,13 @@ description: How to write, return or delegate a PR review, answer review comment
   each shared setting the diff changes in plain words, and "approvable" or
   "not approvable, because". Never approvable while a shared setting is
   unmeasured: a config line among feature lines gets approved unread.
-- Delegating: give the reviewer the base..head range and the PR's stated
-  purpose, not session history or your conclusion.
+- Reviewing for the author before ready: post nothing, change nothing, and
+  give no verdict. Return the head sha, what you read and did not, and each
+  finding with `file`:line and its trigger.
+- A delegated reviewer does not delegate.
+- Delegating: say who the review is for (approver or author) and give the
+  base..head range and the PR's stated purpose, not session history or your
+  conclusion.
 
 ## Announcing a review
 
@@ -94,11 +99,24 @@ description: How to write, return or delegate a PR review, answer review comment
 
 ## Requesting review
 
-- Before marking ready, reread the diff for: a guarantee the change states
-  (prompt, docstring, comment, PR body) that some branch breaks; a round
-  trip that can lose values; prose and code that disagree. For a fix, revert
-  it and watch its test go red. An adversarial `/code-review` is a full
-  extra pass: offer it in the handoff, run it only when asked.
+- Before marking a PR ready, or opening one as ready, delegate one review
+  of base..head to a fresh-context subagent (see "Delegated review"). Skip
+  it when the diff changes only docs or comments (a prompt or instruction
+  file is code), generated files or a version pin, and say so in the
+  handoff.
+- Answer every finding before asking anyone: change the code, with a test
+  that fails without the change; or disprove it, citing `file`:line, in
+  the handoff only; or accept it in one PR-body line saying why. A comment
+  or doc edit alone does not answer a behaviour finding. What you could
+  not check, and any question, goes in the handoff, not the PR body.
+- Then reread the diff yourself for: a guarantee the change states (prompt,
+  docstring, comment, PR body) that some branch breaks; a round trip that
+  can lose values; prose and code that disagree; an input the change makes
+  stricter (a permission, a required field, a limit), so that what was
+  optional now fails: check it at entry. For a fix, revert it and watch
+  its test go red.
+- An adversarial `/code-review` is a further pass: offer it in the handoff,
+  run it only when asked.
 - Ready for review implies assigning the reviewer.
 - One request covering all open PRs, not one each.
 - Never escalate a PR for approval before reviewing it yourself.
