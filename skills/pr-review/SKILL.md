@@ -122,8 +122,8 @@ description: How to write, return or delegate a PR review, answer review comment
   docstring, comment, PR body) that some branch breaks; a round trip that
   can lose values; prose and code that disagree; an input the change makes
   stricter (a permission, a required field, a limit), so that what was
-  optional now fails: check it at entry. For a behaviour fix, revert it and watch
-  its test go red.
+  optional now fails: check it at entry. For a behaviour fix, revert it and
+  watch its test go red.
 - An adversarial `/code-review` is a further pass: offer it in the handoff,
   run it only when asked.
 - Ready for review implies assigning the reviewer.
