@@ -113,12 +113,11 @@ description: How to write, return or delegate a PR review, answer review comment
   one read an earlier head, delegate only the commits since.
 - Answer every finding before asking anyone: change the code, with a test
   that fails without the change when behaviour changes; or disprove it,
-  citing `file`:line, in the handoff only; or accept it saying why, with
-  one PR-body line if it is blocking as you rate it by "Writing a review",
-  whatever the reviewer's label. A comment or doc edit alone does not
-  answer a behaviour finding. What you could not check, and any question,
-  goes in the handoff, not the PR body. The handoff lists every finding by
-  number with its answer.
+  citing `file`:line, in the handoff only; or accept it in one PR-body
+  line saying why, or, for a nit, in the handoff alone. A comment or doc
+  edit alone does not answer a behaviour finding. What you could not
+  check, and any question, goes in the handoff, not the PR body. The
+  handoff lists every finding by number with its answer.
 - Then reread the diff yourself for: a guarantee the change states (prompt,
   docstring, comment, PR body) that some branch breaks; a round trip that
   can lose values; prose and code that disagree; an input the change makes
