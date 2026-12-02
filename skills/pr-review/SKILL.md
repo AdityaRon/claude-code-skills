@@ -30,12 +30,13 @@ description: How to write, return or delegate a PR review, answer review comment
 - `[blocking]`: merged as is, it crashes, loses or corrupts data, exposes a
   secret, cannot be rolled back, or a bullet below says so. All else is
   non-blocking.
-- Rate an ask by its fail direction, not by how rare its trigger is, and
-  state the trigger in its first sentence. A path where the change's own
-  headline claim does not hold (a case-insensitive match that still returns
-  nothing once a second filter is set), or one that returns a silent wrong
-  answer marked complete (a paged read that reports nothing truncated after
-  it stopped early), is `[blocking]`.
+- Rate an ask by its fail direction, not by how rare its trigger is or
+  whether any input triggers it yet, and state the trigger in its first
+  sentence. A path where the change's own headline claim does not hold (a
+  case-insensitive match that still returns nothing once a second filter is
+  set), or one that returns a silent wrong answer marked complete (a paged
+  read that reports nothing truncated after it stopped early), is
+  `[blocking]`.
 - Before posting a blocking ask, try to disprove it: read the caller, run the
   case if you can, and `git log -S` the line you would call a bug, since a
   commit or an existing test may have chosen it. A second agent only when
@@ -77,11 +78,15 @@ description: How to write, return or delegate a PR review, answer review comment
   unmeasured: a config line among feature lines gets approved unread.
 - Reviewing for the author before ready: post nothing, change nothing, and
   give no verdict. Return the head sha, what you read and did not, and each
-  finding with `file`:line and its trigger.
+  finding numbered, with `file`:line, its trigger, and `[blocking]` or not
+  as "Writing a review" rates it.
 - A delegated reviewer does not delegate.
 - Delegating: say who the review is for (approver or author) and give the
   base..head range and the PR's stated purpose, not session history or your
-  conclusion.
+  conclusion. For the author, ask for numbered findings, each marked
+  blocking or not; blocking includes a path where the change's own claim
+  fails or an answer is silently wrong, even when no input triggers it
+  today.
 
 ## Announcing a review
 
@@ -107,16 +112,18 @@ description: How to write, return or delegate a PR review, answer review comment
   (delegated, `/code-review`, a second agent) already read this head. If
   one read an earlier head, delegate only the commits since.
 - Answer every finding before asking anyone: change the code, with a test
-  that fails without the change; or disprove it, citing `file`:line, in
-  the handoff only; or accept it in one PR-body line saying why. A comment
-  or doc edit alone does not answer a behaviour finding. What you could
-  not check, and any question, goes in the handoff, not the PR body.
+  that fails without the change when behaviour changes; or disprove it,
+  citing `file`:line, in the handoff only; or accept it in one PR-body
+  line saying why, or, for a nit, in the handoff alone. A comment or doc
+  edit alone does not answer a behaviour finding. What you could not
+  check, and any question, goes in the handoff, not the PR body. The
+  handoff lists every finding by number with its answer.
 - Then reread the diff yourself for: a guarantee the change states (prompt,
   docstring, comment, PR body) that some branch breaks; a round trip that
   can lose values; prose and code that disagree; an input the change makes
   stricter (a permission, a required field, a limit), so that what was
-  optional now fails: check it at entry. For a fix, revert it and watch
-  its test go red.
+  optional now fails: check it at entry. For a behaviour fix, revert it and
+  watch its test go red.
 - An adversarial `/code-review` is a further pass: offer it in the handoff,
   run it only when asked.
 - Ready for review implies assigning the reviewer.
