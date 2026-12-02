@@ -84,8 +84,9 @@ description: How to write, return or delegate a PR review, answer review comment
 - Delegating: say who the review is for (approver or author) and give the
   base..head range and the PR's stated purpose, not session history or your
   conclusion. For the author, ask for numbered findings, each marked
-  blocking or not, and blocking where the change's own claim fails or an
-  answer is silently wrong, even when no input triggers it today.
+  blocking or not; blocking includes a path where the change's own claim
+  fails or an answer is silently wrong, even when no input triggers it
+  today.
 
 ## Announcing a review
 
@@ -112,16 +113,17 @@ description: How to write, return or delegate a PR review, answer review comment
   one read an earlier head, delegate only the commits since.
 - Answer every finding before asking anyone: change the code, with a test
   that fails without the change when behaviour changes; or disprove it,
-  citing `file`:line, in the handoff only; or accept it saying why, in one
-  PR-body line, or in the handoff alone if it is not blocking. A comment or
-  doc edit alone does not answer a behaviour finding. What you could not
-  check, and any question, goes in the handoff, not the PR body. The
-  handoff lists every finding by number with its answer.
+  citing `file`:line, in the handoff only; or accept it saying why, with
+  one PR-body line if it is blocking as you rate it by "Writing a review",
+  whatever the reviewer's label. A comment or doc edit alone does not
+  answer a behaviour finding. What you could not check, and any question,
+  goes in the handoff, not the PR body. The handoff lists every finding by
+  number with its answer.
 - Then reread the diff yourself for: a guarantee the change states (prompt,
   docstring, comment, PR body) that some branch breaks; a round trip that
   can lose values; prose and code that disagree; an input the change makes
   stricter (a permission, a required field, a limit), so that what was
-  optional now fails: check it at entry. For a fix, revert it and watch
+  optional now fails: check it at entry. For a behaviour fix, revert it and watch
   its test go red.
 - An adversarial `/code-review` is a further pass: offer it in the handoff,
   run it only when asked.
