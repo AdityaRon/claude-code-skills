@@ -491,8 +491,10 @@ def launch_problems(cfg: dict, env) -> list[str]:
 
 # Room a compaction must leave to work in: below it, the session compacts again within a tick or two.
 ROOM_MIN = 100_000
-# Room a window is worth leaving: every call rereads the whole context, so room
-# past what a day of ticks fills is paid for on every call and buys little.
+# Room to suggest leaving after a compaction. Every call rereads the whole
+# context, so room is paid for on every call. One machine grew ~478k a day
+# (88k to 566k); a replay of it put 300k at ~4 compactions a day for ~41% less
+# cache-read (an estimate that leaves out the compactions' own calls).
 ROOM_WANT = 200_000
 
 
@@ -529,6 +531,27 @@ def tick_transcript(root: Path, prompt: str = "comms-hub tick", days: int = 2) -
     return None
 
 
+CONTEXT_KEYS = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
+
+
+def call_usage(d) -> tuple[str, int] | None:
+    """(message id or "", context tokens: input plus cache read and write) for a
+    transcript row a model call of this session wrote, else None: any other row,
+    a subagent's, or one whose fields are not the shapes a call writes. A row
+    that is not skips itself; it never ends the read of the rest."""
+    if not isinstance(d, dict) or d.get("type") != "assistant" or d.get("isSidechain"):
+        return None
+    m = d.get("message")
+    u = m.get("usage") if isinstance(m, dict) else None
+    if not isinstance(u, dict) or not u:
+        return None
+    n = [u.get(k) or 0 for k in CONTEXT_KEYS]
+    mid = m.get("id") or ""
+    if not all(type(v) is int and v >= 0 for v in n) or not isinstance(mid, str):
+        return None
+    return mid, sum(n)
+
+
 def compaction_baseline(path: Path) -> tuple[int, int | None, str]:
     """(compactions, tokens the latest left, when): the context the first call
     after the latest compact_boundary carried, input plus cache read and write."""
@@ -540,19 +563,17 @@ def compaction_baseline(path: Path) -> tuple[int, int | None, str]:
                     d = json.loads(line)
                 except ValueError:
                     continue
-                if d.get("type") == "system" and d.get("subtype") == "compact_boundary":
+                if isinstance(d, dict) and d.get("type") == "system" and d.get("subtype") == "compact_boundary":
                     count, base, when, after = count + 1, None, d.get("timestamp") or "", True
                 continue
             if after and '"assistant"' in line and '"usage"' in line:
                 try:
-                    u = ((json.loads(line).get("message") or {}).get("usage")) or {}
+                    call = call_usage(json.loads(line))
                 except ValueError:
                     continue
-                if u:
-                    base = sum(int(u.get(k) or 0) for k in
-                               ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
-                    after = False
-    return count, base, when
+                if call:
+                    base, after = call[1], False
+    return count, base, when if isinstance(when, str) else ""
 
 
 def context_median(path: Path, since: dt.datetime) -> tuple[int | None, int]:
@@ -567,17 +588,14 @@ def context_median(path: Path, since: dt.datetime) -> tuple[int | None, int]:
                 continue
             try:
                 d = json.loads(line)
-                at = parse_time(d.get("timestamp"))
-            except (ValueError, AttributeError):
+                call = call_usage(d)
+                ts = d.get("timestamp") if call else None
+                at = parse_time(ts) if isinstance(ts, str) else None
+            except ValueError:
                 continue
-            if not isinstance(d, dict) or d.get("type") != "assistant" or d.get("isSidechain"):
+            if call is None or at is None or at < since:
                 continue
-            m = d.get("message") or {}
-            u = m.get("usage") or {}
-            if at is None or at < since or not u:
-                continue
-            calls[m.get("id") or f"row{len(calls)}"] = sum(
-                int(u.get(k) or 0) for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
+            calls[call[0] or f"row{len(calls)}"] = call[1]
     if not calls:
         return None, 0
     v = sorted(calls.values())
@@ -587,9 +605,8 @@ def context_median(path: Path, since: dt.datetime) -> tuple[int | None, int]:
 
 def window_for(base: int) -> int:
     """The window to suggest: what a compaction left plus ROOM_WANT, rounded up
-    to the next 50k, inside the range the config takes."""
-    want = -(-(base + ROOM_WANT) // 50_000) * 50_000
-    return max(100_000, min(1_000_000, want))
+    to the next 50k, at most the 1M the config takes."""
+    return min(1_000_000, -(-(base + ROOM_WANT) // 50_000) * 50_000)
 
 
 def compaction_lines(cfg: dict, transcript: Path | None, since: dt.datetime | None = None) -> list[str]:

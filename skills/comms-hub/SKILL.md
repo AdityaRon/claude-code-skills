@@ -43,10 +43,12 @@ Nothing here depends on which server it is: step 0 records the tool names.
    335-382k (2026-12-02 transcripts). A
    compaction leaves the system prompt, tools, rules and memory behind: 77-94k
    tokens on one machine, so a 150k window compacted ten times a day.
-   `PY B/hub.py config` prints what the latest compaction left, the median
-   context a call carried over the last day, and the window to set, that
-   floor plus 200k: it warns when the window leaves under 100k to work in, and
-   notes one above that. Raise or lower it only as far as that line says;
+   `PY B/hub.py config` prints the median context a call carried over the
+   last day and, once a call has run since a compaction, what that compaction
+   left and the window to set, that floor plus 200k: it warns when the window
+   leaves under 100k to work in, and notes one above that. Before the first
+   compaction it names no window. Raise or lower it only as far as that line
+   says;
    `launch --check` fails a session started with any other window, so
    restart one started before the change. Exported in
    the shell instead, the window loses to the one `~/.claude/settings.json`

@@ -76,13 +76,21 @@ Mutations (run.py --mutate applies each and expects this file to fail):
   warn-fixed-raise: hub.py: `    want = window_for(base)
 ` => `    want = 600_000
 `
-  floor-unrounded: hub.py: `want = -(-(base + ROOM_WANT) // 50_000) * 50_000` => `want = base + ROOM_WANT`
+  floor-unrounded: hub.py: `return min(1_000_000, -(-(base + ROOM_WANT) // 50_000) * 50_000)` => `return min(1_000_000, base + ROOM_WANT)`
   big-window-unnoted: hub.py: `elif window > want:` => `elif False:`
   median-input-dropped: hub.py: `median, calls = context_median(transcript, now() - dt.timedelta(days=1))` => `median, calls = None, 0`
-  median-every-row: hub.py: `calls[m.get("id") or f"row{len(calls)}"] = sum(` => `calls[f"row{len(calls)}"] = sum(`
-  median-all-time: hub.py: `if at is None or at < since or not u:` => `if not u:`
-  median-subagents-count: hub.py: `or d.get("isSidechain"):` => `:`
+  median-every-row: hub.py: `calls[call[0] or f"row{len(calls)}"] = call[1]` => `calls[f"row{len(calls)}"] = call[1]`
+  median-no-id-one-call: hub.py: `calls[call[0] or f"row{len(calls)}"] = call[1]` => `calls[call[0]] = call[1]`
+  median-all-time: hub.py: `if call is None or at is None or at < since:` => `if call is None or at is None:`
+  median-subagents-count: hub.py: `or d.get("type") != "assistant" or d.get("isSidechain"):` => `or d.get("type") != "assistant":`
+  median-any-row-type: hub.py: `if not isinstance(d, dict) or d.get("type") != "assistant" or d.get("isSidechain"):` => `if not isinstance(d, dict) or d.get("isSidechain"):`
   median-low-half: hub.py: `(v[mid - 1] + v[mid]) // 2)` => `v[mid - 1])`
+  cache-writes-dropped: hub.py: `CONTEXT_KEYS = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")` => `CONTEXT_KEYS = ("input_tokens", "cache_read_input_tokens")`
+  message-shape-unchecked: hub.py: `u = m.get("usage") if isinstance(m, dict) else None` => `u = m.get("usage")`
+  usage-shape-unchecked: hub.py: `if not isinstance(u, dict) or not u:` => `if not u:`
+  empty-usage-counts: hub.py: `if not isinstance(u, dict) or not u:` => `if not isinstance(u, dict):`
+  token-type-unchecked: hub.py: `if not all(type(v) is int and v >= 0 for v in n) or not isinstance(mid, str):` => `if not isinstance(mid, str):`
+  id-shape-unchecked: hub.py: `if not all(type(v) is int and v >= 0 for v in n) or not isinstance(mid, str):` => `if not all(type(v) is int and v >= 0 for v in n):`
   baseline-of-the-first-compaction: hub.py: `count, base, when, after = count + 1, None, d.get("timestamp") or "", True` => `count, base, when, after = count + 1, base, when or d.get("timestamp") or "", base is None`
   subagent-transcript-counts: hub.py: `root.glob("*/*.jsonl")` => `root.glob("**/*.jsonl")`
   quoted-prompt-counts: hub.py: `if d.get("type") == "user" and isinstance(c, str) and c.strip().startswith(prompt):` => `if True:`
@@ -917,29 +925,52 @@ class Compaction(unittest.TestCase):
         import json as _json
         stamp = lambda hours: (hub.now() - hub.dt.timedelta(hours=hours)).isoformat()  # noqa: E731
 
-        def call(mid, read, hours, **extra):
-            return {"type": "assistant", "timestamp": stamp(hours), **extra, "message": {"id": mid, "usage": {
-                "input_tokens": 1000, "cache_read_input_tokens": read, "cache_creation_input_tokens": 0}}}
+        def call(mid, read, hours, write=0, **extra):
+            message = {"usage": {"input_tokens": 1000, "cache_read_input_tokens": read,
+                                 "cache_creation_input_tokens": write}}
+            if mid:
+                message["id"] = mid
+            return {"type": "assistant", "timestamp": stamp(hours), **extra, "message": message}
+
+        def odd(**message):   # a row past the "assistant" and "usage" prefilter, in a shape no call writes
+            return {"type": "assistant", "timestamp": stamp(9), "message": message}
         rows = [{"type": "user", "message": {"role": "user", "content": "comms-hub tick"}},
                 call("m1", 99_000, 20), call("m1", 99_000, 20), call("m1", 99_000, 20),
                 {"type": "system", "subtype": "compact_boundary", "timestamp": stamp(19)},
-                call("m2", 199_000, 10), call("m3", 299_000, 5), call("m4", 399_000, 1),
-                call("m5", 900_000, 30),                       # older than a day
-                call("m6", 900_000, 2, isSidechain=True),      # a subagent's call
-                call("m7", 900_000, 2) | {"type": "user"}]     # not a model call
+                # Before the first call after the compaction, so they are read for its floor too.
+                call("s1", 900_000, 9, isSidechain=True),          # a subagent's call
+                odd(id="x1", usage=[1, 2]), odd(id="x2", usage="9"), odd(id=["x3"], usage={"input_tokens": 5}),
+                odd(id="x4", usage={"input_tokens": "5"}), odd(id="x5", usage={"input_tokens": float("inf")}),
+                odd(id="x6", usage={"input_tokens": 5.5}), odd(id="x7", usage={"input_tokens": -5}),
+                {"type": "assistant", "timestamp": stamp(9), "message": "usage"},
+                odd(id="x9", usage={}),                              # empty usage: no call
+                call("m2", 150_000, 10, write=49_000),               # the first call after it: 200k
+                {"type": "assistant", "timestamp": 7, "message": {"id": "x8", "usage": {"input_tokens": 5}}},
+                call("m3", 299_000, 5), call("m4", 399_000, 1),
+                call(None, 499_000, 1), call(None, 599_000, 1),      # no id: each is its own call
+                call("m5", 900_000, 30),                             # older than a day
+                call("m7", 900_000, 2) | {"type": "user"}]           # not a model call
+        rows[-1]["message"]["role"] = "assistant"   # past the prefilter: the type check drops it
         with Env() as env:
             p = env.dir / "projects" / "proj" / "s.jsonl"
             p.parent.mkdir(parents=True)
-            p.write_text("".join(_json.dumps(r) + "\n" for r in rows) + "{not json\n")
-            self.assertEqual(hub.context_median(p, hub.now() - hub.dt.timedelta(days=1)), (250_000, 4))
+            p.write_text("".join(_json.dumps(r) + "\n" for r in rows) + "{not json\n[1]\n")
+            # 100k, 200k, 300k, 400k, 500k, 600k.
+            self.assertEqual(hub.context_median(p, hub.now() - hub.dt.timedelta(days=1)), (350_000, 6))
+            self.assertEqual(hub.compaction_baseline(p)[1], 200_000, "cache writes count; a subagent's call does not")
             lines = hub.compaction_lines(hub.load_config(), p)
-            self.assertEqual(lines[1], "context: median 250k a call over the last day (4 calls); each call rereads it")
+            self.assertEqual(lines[1], "context: median 350k a call over the last day (6 calls); each call rereads it")
             self.assertIn("left 200k", lines[0], "the first call after the compaction is what it left")
             self.assertEqual(hub.context_median(p, hub.now()), (None, 0))
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
                 self.assertEqual(hub.main(["config", "--transcript", str(p)]), 0)
-            self.assertIn("context: median 250k a call over the last day (4 calls)", out.getvalue())
+            self.assertIn("context: median 350k a call over the last day (6 calls)", out.getvalue())
+            quiet = env.dir / "projects" / "proj" / "quiet.jsonl"
+            quiet.write_text(_json.dumps(rows[0]) + "\n" + _json.dumps(call("m1", 99_000, 30)) + "\n")
+            self.assertEqual(hub.compaction_lines(hub.load_config(), quiet),
+                             ["compact: window 300000; session quiet has not compacted yet",
+                              "context: session quiet made no call in the last day"])
 
     def test_config_prints_it(self):
         with Env() as env:
