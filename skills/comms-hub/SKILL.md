@@ -331,11 +331,15 @@ whole context.
    a draft, a correction to a pending draft, the user's word on one, or "not
    mine". Close anything else yourself with hub.py returned (slack-draft).`
    A correction or the user's word is handled when it comes (step 4 and the
-   hard rules). A "not mine": `PY B/hub.py returned <that peer> <link>`, the
-   link the item was routed under (its `routed` row's `--ref`; with no link,
-   `returned <that peer>` lists that peer's open rows, and exit 1 means none
-   is open there), then route the item again from this step either way, to
-   the session the peer named if ListAgents lists it. No entry, or the owner
+   hard rules). A "not mine": close that peer's row for it (CLOSE, below),
+   then route the item again from this step, to the session the peer named
+   if ListAgents lists it. CLOSE: `PY B/hub.py returned <the peer> <link>`,
+   the link the item was routed under (its `routed` row's `--ref`). A row
+   routed with no link shows `-` there: `PY B/hub.py returned <the peer>`
+   lists the peer's open rows with their ids, and
+   `PY B/hub.py log --kind returned --who <the peer> --corrects <its id> "<its text>"`
+   closes that one (`--all` would close them all). Exit 1 from either form of
+   `returned` means none of that peer's is open there. No entry, or the owner
    is not listed: `~/.claude/session-route.sh --pr N --repo owner/name` may name
    the session that raised a PR (single-author repos only); otherwise ask the
    user. Never act on a PR another session owns.
@@ -428,11 +432,9 @@ whole context.
      user asked for themselves. The channel is the header's `to:`: with no
      header, pass `--channel <id>` unless the ID is a permalink.
      A peer no longer says "done" after a send, so close the routed item the
-     draft answered here: `PY B/hub.py returned <the peer> <link>`, the link
-     the item was routed under (its `routed` row's `--ref`, which `PY B/hub.py
-     routed <the thread>` prints), not the thread the draft went to when they
-     differ. A row routed with no link: `returned <the peer>` lists that
-     peer's open rows. Exit 1 means none of that peer's is open there. Answer
+     draft answered here, as CLOSE in step 3 says: by the link the item was
+     routed under (`PY B/hub.py routed <the thread>` prints it), not the
+     thread the draft went to when they differ. Answer
      the peer with the ts or id, and end every answer to a peer (sent,
      scheduled, reacted, held, sent back) with the REPLY line from step 3:
      these answers are what peers acknowledge.
