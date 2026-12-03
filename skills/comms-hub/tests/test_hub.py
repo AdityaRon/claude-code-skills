@@ -110,6 +110,9 @@ Mutations (run.py --mutate applies each and expects this file to fail):
                 except ValueError:
                     continue
                 if isinstance(d, dict)`
+  deep-call-crashes-baseline: hub.py: `                    call = call_usage(json.loads(line))
+                except (ValueError, RecursionError):` => `                    call = call_usage(json.loads(line))
+                except ValueError:`
   context-dropped-after-boundary: hub.py: `nothing has run since the latest", context]` => `nothing has run since the latest"]`
   baseline-of-the-first-compaction: hub.py: `count, base, when, after = count + 1, None, d.get("timestamp") or "", True` => `count, base, when, after = count + 1, base, when or d.get("timestamp") or "", base is None`
   subagent-transcript-counts: hub.py: `root.glob("*/*.jsonl")` => `root.glob("**/*.jsonl")`
@@ -999,7 +1002,8 @@ class Compaction(unittest.TestCase):
                               "context: session quiet made no call in the last day"])
             idle = env.dir / "projects" / "proj" / "idle.jsonl"
             idle.write_text("".join(_json.dumps(r) + "\n" for r in (
-                rows[0], call("m1", 99_000, 2), {"type": "system", "subtype": "compact_boundary", "timestamp": 7})))
+                rows[0], call("m1", 99_000, 2), {"type": "system", "subtype": "compact_boundary", "timestamp": 7}))
+                + '{"type": "assistant", "usage": ' + deep + "}\n")   # read for the floor, after the boundary
             self.assertEqual(hub.compaction_baseline(idle), (1, None, ""), "a boundary's odd timestamp is no time")
             self.assertEqual(hub.compaction_lines(hub.load_config(), idle),
                              ["compact: window 300000; session idle compacted 1x, nothing has run since the latest",
