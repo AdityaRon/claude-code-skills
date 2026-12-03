@@ -63,8 +63,10 @@ full_scan_minutes = 120        # watched channels: the window's first tick, then
 [session]
 # What `hub.py launch` starts the comms session with. A compaction leaves the
 # system prompt, tools, rules and memory behind it: 77-94k tokens on one machine,
-# so 150000 compacted ten times a day. `hub.py config` says what one leaves.
-compact_window = 600000        # tokens, 100000 to 1000000: auto-compaction fires at this size
+# so 150000 compacted ten times a day. Every call rereads the whole context, so
+# 600000 compacted once a day but reread a median 335-382k a call. `hub.py
+# config` says what one leaves and suggests that plus 200k.
+compact_window = 300000        # tokens, 100000 to 1000000: auto-compaction fires at this size
 mcp_timeout_ms = 120000        # an MCP call that hangs this long fails, and the tick ends
 
 # One table per peer session, once something routes. A PR in one of `repos`, a

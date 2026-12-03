@@ -72,6 +72,17 @@ Mutations (run.py --mutate applies each and expects this file to fail):
   launch-any-window: hub.py: `if have is None or (have != int(want) if exact else have > int(want)):` => `if have is None:`
   launch-smaller-window-ok: hub.py: `have != int(want) if exact else` => `have > int(want) if exact else`
   room-unwarned: hub.py: `if window - base < ROOM_MIN:` => `if False:`
+  default-600k: hub.py: `se.setdefault("compact_window", 300_000)` => `se.setdefault("compact_window", 600_000)`
+  warn-fixed-raise: hub.py: `    want = window_for(base)
+` => `    want = 600_000
+`
+  floor-unrounded: hub.py: `want = -(-(base + ROOM_WANT) // 50_000) * 50_000` => `want = base + ROOM_WANT`
+  big-window-unnoted: hub.py: `elif window > want:` => `elif False:`
+  median-input-dropped: hub.py: `median, calls = context_median(transcript, now() - dt.timedelta(days=1))` => `median, calls = None, 0`
+  median-every-row: hub.py: `calls[m.get("id") or f"row{len(calls)}"] = sum(` => `calls[f"row{len(calls)}"] = sum(`
+  median-all-time: hub.py: `if at is None or at < since or not u:` => `if not u:`
+  median-subagents-count: hub.py: `or d.get("isSidechain"):` => `:`
+  median-low-half: hub.py: `(v[mid - 1] + v[mid]) // 2)` => `v[mid - 1])`
   baseline-of-the-first-compaction: hub.py: `count, base, when, after = count + 1, None, d.get("timestamp") or "", True` => `count, base, when, after = count + 1, base, when or d.get("timestamp") or "", base is None`
   subagent-transcript-counts: hub.py: `root.glob("*/*.jsonl")` => `root.glob("**/*.jsonl")`
   quoted-prompt-counts: hub.py: `if d.get("type") == "user" and isinstance(c, str) and c.strip().startswith(prompt):` => `if True:`
@@ -785,17 +796,23 @@ class ActiveHours(unittest.TestCase):
             self.assertEqual(len(zone), 1)
             self.assertIn("UTC+0000", zone[0])
 
+    def test_a_config_with_no_window_gets_300k(self):
+        # 600k reread up to 566k on every call: 214M cache-read tokens a day on one machine.
+        self.assertEqual(self.cfg()["session"]["compact_window"], 300_000)
+        self.assertEqual(self.cfg("\n[session]\ncompact_window = 450000\n")["session"]["compact_window"], 450_000)
+
     def test_the_launch_check_wants_the_configured_window_and_a_timeout(self):
         c = self.cfg()
-        ok = {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "600k", "MCP_TOOL_TIMEOUT": "60000"}
+        ok = {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "300k", "MCP_TOOL_TIMEOUT": "60000"}
         self.assertEqual(hub.launch_problems(c, ok), [])
         # A session still at the old 150k compacted ten times a day and passed a `want or less` check.
         self.assertEqual(hub.launch_problems(c, {**ok, "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "150000"}),
-                         ["CLAUDE_CODE_AUTO_COMPACT_WINDOW is 150000 in this session, want 600000"])
-        self.assertEqual(len(hub.launch_problems(c, {**ok, "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "800000"})), 1)
+                         ["CLAUDE_CODE_AUTO_COMPACT_WINDOW is 150000 in this session, want 300000"])
+        # One started at the old 600k default rereads twice the context on every call.
+        self.assertEqual(len(hub.launch_problems(c, {**ok, "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "600000"})), 1)
         self.assertEqual(len(hub.launch_problems(c, {**ok, "MCP_TOOL_TIMEOUT": "300000"})), 1)
-        self.assertEqual(len(hub.launch_problems(c, {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "600000"})), 1)
-        settings = "claude --settings '{\"env\":{\"CLAUDE_CODE_AUTO_COMPACT_WINDOW\":\"600000\",\"MCP_TOOL_TIMEOUT\":\"120000\"}}'"
+        self.assertEqual(len(hub.launch_problems(c, {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "300000"})), 1)
+        settings = "claude --settings '{\"env\":{\"CLAUDE_CODE_AUTO_COMPACT_WINDOW\":\"300000\",\"MCP_TOOL_TIMEOUT\":\"120000\"}}'"
         with Env(), mock.patch.object(hub, "panel_dir", return_value=None):
             rc, out = main_out("launch")
         self.assertEqual(rc, 0)
@@ -857,14 +874,72 @@ class Compaction(unittest.TestCase):
             env.config.write_text(env.config.read_text() + "\n[session]\ncompact_window = 150000\n")
             small = hub.compaction_lines(hub.load_config(), new)
             self.assertIn("left 94k, so 55k to work in", small[0])
-            self.assertTrue(small[1].startswith("WARN: under 100k to work in after a compaction"), small)
-            env.config.write_text(env.config.read_text().replace("150000", "600000"))
+            self.assertTrue(small[2].startswith("WARN: under 100k to work in after a compaction"), small)
+            # Raised only as far as the room needs: 94k left plus 200k, up to the next 50k. A
+            # fixed 600000 once made every call reread up to 566k.
+            self.assertIn("Every call rereads the whole context", small[2])
+            self.assertIn("as far as the room needs: 300000", small[2])
+            self.assertNotIn("600000", small[2])
+            env.config.write_text(env.config.read_text().replace("150000", "300000"))
+            fit = hub.compaction_lines(hub.load_config(), new)
+            self.assertEqual(len(fit), 2, fit)
+            self.assertIn("so 205k to work in", fit[0])
+            env.config.write_text(env.config.read_text().replace("300000", "600000"))
             big = hub.compaction_lines(hub.load_config(), new)
-            self.assertEqual(len(big), 1, big)
             self.assertIn("so 505k to work in", big[0])
+            self.assertEqual(len(big), 3, big)
+            self.assertTrue(big[2].startswith("note: window 600000 is above 300000"), big)
+            self.assertIn("set session.compact_window to 300000", big[2])
             self.assertIn("not compacted yet",
                           hub.compaction_lines(hub.load_config(), env.dir / "projects" / "proj" / "quote.jsonl")[0])
             self.assertIn("no transcript", hub.compaction_lines(hub.load_config(), None)[0])
+
+    def test_the_window_suggested_is_the_floor_plus_200k(self):
+        self.assertEqual(hub.window_for(94_002), 300_000)
+        self.assertEqual(hub.window_for(100_000), 300_000)
+        self.assertEqual(hub.window_for(100_001), 350_000)
+        self.assertEqual(hub.window_for(0), 200_000)
+        self.assertEqual(hub.window_for(900_000), 1_000_000)
+
+    def test_a_full_window_warns_without_a_raise_it_cannot_make(self):
+        with Env() as env:
+            _, new = self.transcripts(env.dir)
+            env.config.write_text(env.config.read_text() + "\n[session]\ncompact_window = 150000\n")
+            with mock.patch.object(hub, "compaction_baseline", return_value=(3, 950_000, "2026-10-29T10:00:00Z")):
+                env.config.write_text(env.config.read_text().replace("150000", "1000000"))
+                lines = hub.compaction_lines(hub.load_config(), new)
+            self.assertIn("1000000 is the most session.compact_window takes", lines[2])
+
+    def test_config_prints_the_median_context_a_call_over_the_last_day(self):
+        # Each call rereads its whole context: a median of 335-382k a call was 214M
+        # cache-read tokens a day. One call writes a row per content block with the
+        # same usage, so it counts once; a subagent's rows and yesterday's do not count.
+        import json as _json
+        stamp = lambda hours: (hub.now() - hub.dt.timedelta(hours=hours)).isoformat()  # noqa: E731
+
+        def call(mid, read, hours, **extra):
+            return {"type": "assistant", "timestamp": stamp(hours), **extra, "message": {"id": mid, "usage": {
+                "input_tokens": 1000, "cache_read_input_tokens": read, "cache_creation_input_tokens": 0}}}
+        rows = [{"type": "user", "message": {"role": "user", "content": "comms-hub tick"}},
+                call("m1", 99_000, 20), call("m1", 99_000, 20), call("m1", 99_000, 20),
+                {"type": "system", "subtype": "compact_boundary", "timestamp": stamp(19)},
+                call("m2", 199_000, 10), call("m3", 299_000, 5), call("m4", 399_000, 1),
+                call("m5", 900_000, 30),                       # older than a day
+                call("m6", 900_000, 2, isSidechain=True),      # a subagent's call
+                call("m7", 900_000, 2) | {"type": "user"}]     # not a model call
+        with Env() as env:
+            p = env.dir / "projects" / "proj" / "s.jsonl"
+            p.parent.mkdir(parents=True)
+            p.write_text("".join(_json.dumps(r) + "\n" for r in rows) + "{not json\n")
+            self.assertEqual(hub.context_median(p, hub.now() - hub.dt.timedelta(days=1)), (250_000, 4))
+            lines = hub.compaction_lines(hub.load_config(), p)
+            self.assertEqual(lines[1], "context: median 250k a call over the last day (4 calls); each call rereads it")
+            self.assertIn("left 200k", lines[0], "the first call after the compaction is what it left")
+            self.assertEqual(hub.context_median(p, hub.now()), (None, 0))
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(hub.main(["config", "--transcript", str(p)]), 0)
+            self.assertIn("context: median 250k a call over the last day (4 calls)", out.getvalue())
 
     def test_config_prints_it(self):
         with Env() as env:
@@ -873,7 +948,7 @@ class Compaction(unittest.TestCase):
             with mock.patch.object(hub, "projects_root", return_value=env.dir / "projects"), \
                     contextlib.redirect_stdout(out):
                 self.assertEqual(hub.main(["config"]), 0)
-            self.assertIn("compact: window 600000; session new compacted 2x", out.getvalue())
+            self.assertIn("compact: window 300000; session new compacted 2x", out.getvalue())
 
     def test_after_a_relaunch_the_stopped_sessions_transcript_is_named_as_such(self):
         # A relaunched session has no tick until the first cron fire, so the newest
@@ -902,7 +977,7 @@ class Compaction(unittest.TestCase):
             with mock.patch.object(hub, "projects_root", return_value=env.dir / "projects"), \
                     contextlib.redirect_stdout(out):
                 self.assertEqual(hub.main(["config"]), 0)
-            self.assertIn("compact: window 600000; session new compacted 2x", out.getvalue())
+            self.assertIn("compact: window 300000; session new compacted 2x", out.getvalue())
 
 
 if __name__ == "__main__":

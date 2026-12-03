@@ -36,12 +36,18 @@ Nothing here depends on which server it is: step 0 records the tool names.
 3. From the clone: `bash doctor.sh --skill comms-hub`. Every line but the
    session preflight can read ok before the comms session exists.
 4. Start the comms session with the command `PY B/hub.py launch` prints
-   (`claude --settings '…'`): a 600k-token compact window and a 2-minute MCP
-   timeout for this session only. A compaction leaves the system prompt,
-   tools, rules and memory behind: 77-94k tokens on one machine, so a 150k
-   window compacted ten times a day. `PY B/hub.py config` prints what the
-   latest compaction left and warns when the window leaves under 100k to work
-   in; `launch --check` fails a session started with any other window, so
+   (`claude --settings '…'`): the config's compact window (300k by default)
+   and a 2-minute MCP timeout for this session only. Every call rereads the
+   whole context, so the window is what each call can cost: at 600k one
+   machine's session compacted once a day, but a call reread a median
+   335-382k (2026-12-02 transcripts). A
+   compaction leaves the system prompt, tools, rules and memory behind: 77-94k
+   tokens on one machine, so a 150k window compacted ten times a day.
+   `PY B/hub.py config` prints what the latest compaction left, the median
+   context a call carried over the last day, and the window to set, that
+   floor plus 200k: it warns when the window leaves under 100k to work in, and
+   notes one above that. Raise or lower it only as far as that line says;
+   `launch --check` fails a session started with any other window, so
    restart one started before the change. Exported in
    the shell instead, the window loses to the one `~/.claude/settings.json`
    sets. The command also loads the panel (`panel/`, `--plugin-dir`): a pane
@@ -441,7 +447,7 @@ whole context.
    A tick that found
    nothing new anywhere, and holds and schedules nothing, reports one line.
    On the window's first tick (`scan: full (the window's first)`), also
-   `python3 ~/.claude/spend-report.py --since 24h --tick-prompt "comms-hub tick" --max-ticks 40 --max-rewrites 10 --top 3 --rewrite-hint "raise session.compact_window, then restart with hub.py launch"`
+   `python3 ~/.claude/spend-report.py --since 24h --tick-prompt "comms-hub tick" --max-ticks 40 --max-rewrites 10 --top 3 --rewrite-hint "set session.compact_window to the window hub.py config names, then restart with hub.py launch"`
    and put every ALERT line in the report: what the ticks and their
    reviewers cost since yesterday. The limit is a day well above normal: 20
    ticks a day at the $1.36 to $1.42 a tick measured on 2026-10-28 and 10-29
