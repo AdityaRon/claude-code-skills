@@ -328,10 +328,12 @@ whole context.
    its link, what changed, and what is asked of it, and ending with this line
    as written (the REPLY line), since every peer message wakes this whole
    context and 63 of 70 once led to no send, route or spawn: `Reply only with
-   a draft, a correction to a pending draft, the user's approval of one, or
-   "not mine". Close anything else yourself: hub.py returned <your session>
-   <link>.` A peer's correction, approval or "not mine" is still handled
-   whenever it comes (step 4). No entry, or the owner is
+   a draft, a correction to a pending draft, the user's word on one, or "not
+   mine". Close anything else yourself with hub.py returned (slack-draft).`
+   A correction or the user's word is handled when it comes (step 4 and the
+   hard rules). A "not mine": `PY B/hub.py returned <that peer> <link>`, then
+   route the item again from this step, to the session the peer named if
+   ListAgents lists it. No entry, or the owner is
    not listed: `~/.claude/session-route.sh --pr N --repo owner/name` may name
    the session that raised a PR (single-author repos only); otherwise ask the
    user. Never act on a PR another session owns.
@@ -422,9 +424,11 @@ whole context.
      (step 3), and its `owner:` line says so; leave it out for a message the
      user asked for themselves. The channel is the header's `to:`: with no
      header, pass `--channel <id>` unless the ID is a permalink.
-     Answer the peer with the ts or id, and end every answer to a peer (sent,
-     scheduled, reacted, held, sent back) with the REPLY line from step 3:
-     these answers are what peers acknowledge.
+     A peer no longer says "done" after a send, so close the routed item the
+     draft answered here: `PY B/hub.py returned <the peer> <the item's link>`
+     (exit 1 when none is open). Answer the peer with the ts or id, and end
+     every answer to a peer (sent, scheduled, reacted, held, sent back) with
+     the REPLY line from step 3: these answers are what peers acknowledge.
 5. **Log**: one event per item, which the panel shows as one line:
    `PY B/hub.py log --kind <kind> [--ref <PR or ticket link>] [--target <channel id>] [--who <person or session>] [--detail "<the rest>"] "<what, in words>"`.
    The text is at most 80 characters with no ids, ts, hashes, links or time:
