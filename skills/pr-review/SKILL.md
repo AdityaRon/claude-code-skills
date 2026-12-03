@@ -79,14 +79,23 @@ description: How to write, return or delegate a PR review, answer review comment
 - Reviewing for the author before ready: post nothing, change nothing, and
   give no verdict. Return the head sha, what you read and did not, and each
   finding numbered, with `file`:line, its trigger, and `[blocking]` or not
-  as "Writing a review" rates it.
+  as "Writing a review" rates it. Re-derive at that head each number, and
+  each "none", "all" or "only", in the PR body, with the command; one you
+  could not goes under what you did not read. A count you report names its
+  filter ("0 with differing props", not "0 found"). For each new branch,
+  mapping or prompt sentence a test is said to cover, delete it in a
+  throwaway worktree at that head and run the nearest test file; each one
+  still green is a finding.
 - A delegated reviewer does not delegate.
 - Delegating: say who the review is for (approver or author) and give the
   base..head range and the PR's stated purpose, not session history or your
   conclusion. For the author, ask for numbered findings, each marked
   blocking or not; blocking includes a path where the change's own claim
   fails or an answer is silently wrong, even when no input triggers it
-  today.
+  today. A delegated reviewer reads your prompt, not this skill: for the
+  author, also ask it to re-derive the PR body's numbers and each "none",
+  "all" or "only" at that head, and to delete each line a test is said to
+  cover, in a throwaway worktree, and run the nearest test.
 
 ## Announcing a review
 
@@ -109,8 +118,7 @@ description: How to write, return or delegate a PR review, answer review comment
   it, and say so in the handoff, when the diff changes only docs or
   comments (a prompt or instruction file is code), generated files, a
   version pin, or tests with none deleted; or when a fresh-context review
-  (delegated, `/code-review`, a second agent) already read this head. If
-  one read an earlier head, delegate only the commits since.
+  (delegated, `/code-review`, a second agent) already read this head.
 - Answer every finding before asking anyone: change the code, with a test
   that fails without the change when behaviour changes; or disprove it,
   citing `file`:line, in the handoff only; or accept it in one PR-body
@@ -118,12 +126,17 @@ description: How to write, return or delegate a PR review, answer review comment
   edit alone does not answer a behaviour finding. What you could not
   check, and any question, goes in the handoff, not the PR body. The
   handoff lists every finding by number with its answer.
+- Mark ready only at a head a fresh-context review read. A commit after it,
+  a fix for one of its findings included, gets a delegated review of the
+  commits since.
 - Then reread the diff yourself for: a guarantee the change states (prompt,
   docstring, comment, PR body) that some branch breaks; a round trip that
   can lose values; prose and code that disagree; an input the change makes
   stricter (a permission, a required field, a limit), so that what was
-  optional now fails: check it at entry. For a behaviour fix, revert it and
-  watch its test go red.
+  optional now fails: check it at entry; a field the change newly reads
+  from input checked only for its outer shape: what null or another type
+  does, and whether it loses more than that field. For a behaviour fix,
+  revert it and watch its test go red.
 - An adversarial `/code-review` is a further pass: offer it in the handoff,
   run it only when asked.
 - Ready for review implies assigning the reviewer.
