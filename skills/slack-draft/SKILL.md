@@ -32,3 +32,27 @@ thread (a CI run, an answer you are waiting on). The comms session replies with
 the sent ts, the scheduled id, the reaction, or why it held the draft. Once it
 sends, you own that thread's replies for two weeks: the comms session routes
 each one back to you.
+
+## What else goes to the comms session
+
+Each message you send it wakes the comms session's whole context: on one
+machine, 63 of 70 peer messages in a day led to no send, route or spawn, and
+cost about a quarter of its reads. Send it only:
+
+- a draft, as above;
+- a correction to a draft it holds or scheduled: a claim that moved, a reply
+  in the thread since, a new draft in its place, or "drop it";
+- the user's approval of a draft it holds, in the user's own words;
+- `not mine` with the item's link, when it routed you something another
+  session owns;
+- an answer to a question it asked you.
+
+Never an acknowledgement, "noted", "done" or "nothing to send". When an item it
+routed to you is done, or needs no Slack message, close it yourself:
+`PY ~/.claude/skills/comms-hub/bin/hub.py returned <your session> <link>`, with
+`PY` the interpreter `bash ~/.claude/skills/comms-hub/bin/python.sh` prints and
+your session's name as ListAgents lists it. That closes its row on the comms
+panel without waking the session. Other status goes in your own handoff, or,
+when the user should see it on the panel,
+`PY ~/.claude/skills/comms-hub/bin/hub.py log --kind note --who <your session> "<what, 80 characters, no links>"`
+(the link goes in `--ref`).

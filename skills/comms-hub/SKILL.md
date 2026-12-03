@@ -325,7 +325,13 @@ whole context.
    the summary: the review's inline threads too (an empty-bodied approval
    once carried three inline comments). Send one SendMessage per peer
    covering all of its items, opening with the count ("3 items"), each with
-   its link, what changed, and what is asked of it. No entry, or the owner is
+   its link, what changed, and what is asked of it, and ending with this line
+   as written (the REPLY line), since every peer message wakes this whole
+   context and 63 of 70 once led to no send, route or spawn: `Reply only with
+   a draft, a correction to a pending draft, the user's approval of one, or
+   "not mine". Close anything else yourself: hub.py returned <your session>
+   <link>.` A peer's correction, approval or "not mine" is still handled
+   whenever it comes (step 4). No entry, or the owner is
    not listed: `~/.claude/session-route.sh --pr N --repo owner/name` may name
    the session that raised a PR (single-author repos only); otherwise ask the
    user. Never act on a PR another session owns.
@@ -416,7 +422,9 @@ whole context.
      (step 3), and its `owner:` line says so; leave it out for a message the
      user asked for themselves. The channel is the header's `to:`: with no
      header, pass `--channel <id>` unless the ID is a permalink.
-     Answer the peer with the ts or id.
+     Answer the peer with the ts or id, and end every answer to a peer (sent,
+     scheduled, reacted, held, sent back) with the REPLY line from step 3:
+     these answers are what peers acknowledge.
 5. **Log**: one event per item, which the panel shows as one line:
    `PY B/hub.py log --kind <kind> [--ref <PR or ticket link>] [--target <channel id>] [--who <person or session>] [--detail "<the rest>"] "<what, in words>"`.
    The text is at most 80 characters with no ids, ts, hashes, links or time:
@@ -431,8 +439,10 @@ whole context.
    with `--needs-user`). The command prints the row's id. An entry made after
    the fact passes `--at HH:MM`, never a time in the text. A row with
    `--corrects <id>` replaces that row in the panel: use it for a correction
-   and the user's answer to a question (`--kind answered`). When a peer
-   reports back, `PY B/hub.py returned <session> <link>...` closes its rows.
+   and the user's answer to a question (`--kind answered`). A peer closes its
+   own rows with `hub.py returned` (the slack-draft skill); when one reports
+   back in a message instead, `PY B/hub.py returned <session> <link>...` closes
+   them, and the reply to it is nothing.
    Step 1's header lists what is still open (`needs-you:`, `with-sessions:`).
    Before reporting a question waiting on the user, read its thread for the
    user's own reply: the mention searches skip the user's messages, and one
