@@ -543,11 +543,13 @@ def call_usage(d) -> tuple[str, int] | None:
         return None
     m = d.get("message")
     u = m.get("usage") if isinstance(m, dict) else None
-    if not isinstance(u, dict) or not u:
+    if not isinstance(u, dict):
         return None
     n = [u.get(k) or 0 for k in CONTEXT_KEYS]
     mid = m.get("id") or ""
     if not all(type(v) is int and v >= 0 for v in n) or not isinstance(mid, str):
+        return None
+    if not sum(n):   # a <synthetic> row, which no model call wrote
         return None
     return mid, sum(n)
 
@@ -561,7 +563,7 @@ def compaction_baseline(path: Path) -> tuple[int, int | None, str]:
             if "compact_boundary" in line:
                 try:
                     d = json.loads(line)
-                except ValueError:
+                except (ValueError, RecursionError):
                     continue
                 if isinstance(d, dict) and d.get("type") == "system" and d.get("subtype") == "compact_boundary":
                     count, base, when, after = count + 1, None, d.get("timestamp") or "", True
@@ -569,7 +571,7 @@ def compaction_baseline(path: Path) -> tuple[int, int | None, str]:
             if after and '"assistant"' in line and '"usage"' in line:
                 try:
                     call = call_usage(json.loads(line))
-                except ValueError:
+                except (ValueError, RecursionError):
                     continue
                 if call:
                     base, after = call[1], False
@@ -591,7 +593,7 @@ def context_median(path: Path, since: dt.datetime) -> tuple[int | None, int]:
                 call = call_usage(d)
                 ts = d.get("timestamp") if call else None
                 at = parse_time(ts) if isinstance(ts, str) else None
-            except ValueError:
+            except (ValueError, RecursionError):
                 continue
             if call is None or at is None or at < since:
                 continue

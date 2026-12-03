@@ -87,10 +87,30 @@ Mutations (run.py --mutate applies each and expects this file to fail):
   median-low-half: hub.py: `(v[mid - 1] + v[mid]) // 2)` => `v[mid - 1])`
   cache-writes-dropped: hub.py: `CONTEXT_KEYS = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")` => `CONTEXT_KEYS = ("input_tokens", "cache_read_input_tokens")`
   message-shape-unchecked: hub.py: `u = m.get("usage") if isinstance(m, dict) else None` => `u = m.get("usage")`
-  usage-shape-unchecked: hub.py: `if not isinstance(u, dict) or not u:` => `if not u:`
-  empty-usage-counts: hub.py: `if not isinstance(u, dict) or not u:` => `if not isinstance(u, dict):`
+  usage-shape-unchecked: hub.py: `    if not isinstance(u, dict):
+        return None` => `    if not u:
+        return None`
   token-type-unchecked: hub.py: `if not all(type(v) is int and v >= 0 for v in n) or not isinstance(mid, str):` => `if not isinstance(mid, str):`
   id-shape-unchecked: hub.py: `if not all(type(v) is int and v >= 0 for v in n) or not isinstance(mid, str):` => `if not all(type(v) is int and v >= 0 for v in n):`
+  bool-tokens-count: hub.py: `type(v) is int and v >= 0` => `isinstance(v, int) and v >= 0`
+  null-token-drops-call: hub.py: `n = [u.get(k) or 0 for k in CONTEXT_KEYS]` => `n = [u.get(k) for k in CONTEXT_KEYS]`
+  synthetic-counts: hub.py: `    if not sum(n):   # a <synthetic> row, which no model call wrote
+        return None
+` => ``
+  row-shape-unchecked: hub.py: `if not isinstance(d, dict) or d.get("type") != "assistant" or d.get("isSidechain"):` => `if d.get("type") != "assistant" or d.get("isSidechain"):`
+  boundary-shape-unchecked: hub.py: `if isinstance(d, dict) and d.get("type") == "system"` => `if d.get("type") == "system"`
+  boundary-when-unchecked: hub.py: `return count, base, when if isinstance(when, str) else ""` => `return count, base, when`
+  deep-row-crashes-median: hub.py: `                at = parse_time(ts) if isinstance(ts, str) else None
+            except (ValueError, RecursionError):` => `                at = parse_time(ts) if isinstance(ts, str) else None
+            except ValueError:`
+  deep-boundary-crashes: hub.py: `                    d = json.loads(line)
+                except (ValueError, RecursionError):
+                    continue
+                if isinstance(d, dict)` => `                    d = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(d, dict)`
+  context-dropped-after-boundary: hub.py: `nothing has run since the latest", context]` => `nothing has run since the latest"]`
   baseline-of-the-first-compaction: hub.py: `count, base, when, after = count + 1, None, d.get("timestamp") or "", True` => `count, base, when, after = count + 1, base, when or d.get("timestamp") or "", base is None`
   subagent-transcript-counts: hub.py: `root.glob("*/*.jsonl")` => `root.glob("**/*.jsonl")`
   quoted-prompt-counts: hub.py: `if d.get("type") == "user" and isinstance(c, str) and c.strip().startswith(prompt):` => `if True:`
@@ -944,9 +964,11 @@ class Compaction(unittest.TestCase):
                 odd(id="x6", usage={"input_tokens": 5.5}), odd(id="x7", usage={"input_tokens": -5}),
                 {"type": "assistant", "timestamp": stamp(9), "message": "usage"},
                 odd(id="x9", usage={}),                              # empty usage: no call
+                odd(id="x10", usage={"input_tokens": True}),         # a bool is not a count
+                odd(id="x11", usage={k: 0 for k in hub.CONTEXT_KEYS}),   # a <synthetic> row: no call
                 call("m2", 150_000, 10, write=49_000),               # the first call after it: 200k
                 {"type": "assistant", "timestamp": 7, "message": {"id": "x8", "usage": {"input_tokens": 5}}},
-                call("m3", 299_000, 5), call("m4", 399_000, 1),
+                call("m3", 299_000, 5, write=None), call("m4", 399_000, 1),   # a null count is 0
                 call(None, 499_000, 1), call(None, 599_000, 1),      # no id: each is its own call
                 call("m5", 900_000, 30),                             # older than a day
                 call("m7", 900_000, 2) | {"type": "user"}]           # not a model call
@@ -954,7 +976,11 @@ class Compaction(unittest.TestCase):
         with Env() as env:
             p = env.dir / "projects" / "proj" / "s.jsonl"
             p.parent.mkdir(parents=True)
-            p.write_text("".join(_json.dumps(r) + "\n" for r in rows) + "{not json\n[1]\n")
+            deep = "[" * 100_000 + "]" * 100_000   # json.loads raises RecursionError, not ValueError
+            p.write_text("".join(_json.dumps(r) + "\n" for r in rows) + "{not json\n[1]\n"
+                         + '["assistant", "usage"]\n["compact_boundary"]\n'
+                         + '{"type": "assistant", "usage": ' + deep + "}\n"
+                         + '{"compact_boundary": ' + deep + "}\n")
             # 100k, 200k, 300k, 400k, 500k, 600k.
             self.assertEqual(hub.context_median(p, hub.now() - hub.dt.timedelta(days=1)), (350_000, 6))
             self.assertEqual(hub.compaction_baseline(p)[1], 200_000, "cache writes count; a subagent's call does not")
@@ -971,6 +997,13 @@ class Compaction(unittest.TestCase):
             self.assertEqual(hub.compaction_lines(hub.load_config(), quiet),
                              ["compact: window 300000; session quiet has not compacted yet",
                               "context: session quiet made no call in the last day"])
+            idle = env.dir / "projects" / "proj" / "idle.jsonl"
+            idle.write_text("".join(_json.dumps(r) + "\n" for r in (
+                rows[0], call("m1", 99_000, 2), {"type": "system", "subtype": "compact_boundary", "timestamp": 7})))
+            self.assertEqual(hub.compaction_baseline(idle), (1, None, ""), "a boundary's odd timestamp is no time")
+            self.assertEqual(hub.compaction_lines(hub.load_config(), idle),
+                             ["compact: window 300000; session idle compacted 1x, nothing has run since the latest",
+                              "context: median 100k a call over the last day (1 calls); each call rereads it"])
 
     def test_config_prints_it(self):
         with Env() as env:
