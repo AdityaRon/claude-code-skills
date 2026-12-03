@@ -331,9 +331,10 @@ whole context.
    a draft, a correction to a pending draft, the user's word on one, or "not
    mine". Close anything else yourself with hub.py returned (slack-draft).`
    A correction or the user's word is handled when it comes (step 4 and the
-   hard rules). A "not mine": `PY B/hub.py returned <that peer> <link>`, then
-   route the item again from this step, to the session the peer named if
-   ListAgents lists it. No entry, or the owner is
+   hard rules). A "not mine": `PY B/hub.py returned <that peer> <link>`, the
+   link the item was routed under (its `routed` row's `--ref`; exit 1 means
+   no row of that peer's is open there), then route the item again from this
+   step, to the session the peer named if ListAgents lists it. No entry, or the owner is
    not listed: `~/.claude/session-route.sh --pr N --repo owner/name` may name
    the session that raised a PR (single-author repos only); otherwise ask the
    user. Never act on a PR another session owns.
@@ -393,7 +394,8 @@ whole context.
      rest under Held. `--record-sent` moves each held file the send covers
      (its thread, a message it answers, or the same message) to `sent/` and
      says so (a held reply once stayed under Held after it went out); delete
-     one returned to the peer.
+     one returned to the peer. A peer's "send as is" for a draft held on
+     `fold-in: expected` releases it: verify, gate and send it as any draft.
    - While step 1's header prints `scheduled-pending:` above 0, every tick:
      `PY B/check_draft.py --scheduled`, then gate each pending message's copy
      again (`check_draft.py <copy> --reply <ts>`, with the same `--asks`). A
@@ -425,8 +427,10 @@ whole context.
      user asked for themselves. The channel is the header's `to:`: with no
      header, pass `--channel <id>` unless the ID is a permalink.
      A peer no longer says "done" after a send, so close the routed item the
-     draft answered here: `PY B/hub.py returned <the peer> <the item's link>`
-     (exit 1 when none is open). Answer the peer with the ts or id, and end
+     draft answered here: `PY B/hub.py returned <the peer> <link>`, the link
+     the item was routed under (its `routed` row's `--ref`, which `PY B/hub.py
+     routed <the thread>` prints), not the thread the draft went to when they
+     differ; exit 1 means no row of that peer's is open there. Answer the peer with the ts or id, and end
      every answer to a peer (sent, scheduled, reacted, held, sent back) with
      the REPLY line from step 3: these answers are what peers acknowledge.
 5. **Log**: one event per item, which the panel shows as one line:
