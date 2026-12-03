@@ -57,8 +57,8 @@ an item it routed to you is done, or needs no Slack message, close it yourself:
 your session's name as ListAgents lists it, and the link the comms session's
 message gave the item. That closes its row on the comms panel without waking
 the session. Exit 1 means nothing of yours is open on that link (the comms
-session closes an item when it sends your draft for it): send nothing. Other status goes in your own handoff, or, when the user should see it
-on the panel,
+session closes an item when it sends your draft for it): send nothing. Other
+status goes in your own handoff, or, when the user should see it on the panel,
 `PY ~/.claude/skills/comms-hub/bin/hub.py log --kind note --who <your session> "<what>"`:
 the text at most 80 characters, with no link, id, hash or leading time (the
 link goes in `--ref`).
