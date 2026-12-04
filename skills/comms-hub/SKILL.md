@@ -304,13 +304,16 @@ whole context.
      prints the JQL, the fields and the expand to send it. Write each page
      the tool returns, as it returned it, to `<job tmp>/tickets-N.json`
      (never a summary of it: that is where fields get lost), then
-     `PY B/hub.py tickets <every page, in order>`. Each `ROUTE <session>`
+     `PY B/hub.py tickets <every page, in order>`, with `--next <the token
+     sent>` before each page fetched by a page token. Each `ROUTE <session>`
      line goes to that session in step 3, as a ticket item. Each
      `NEEDS-YOU` line is a ticket no session owns: report it, and when the
      user names one, `PY B/hub.py owner <KEY> <session>`. After routing,
-     `PY B/hub.py tickets --commit <the same files>`, which records them as
-     seen and logs each NEEDS-YOU under Needs you. TRUNCATED or exit 2:
-     commit nothing and say tickets are unknown. This step reads: never
+     `PY B/hub.py tickets --commit <the same pages>`, which records them as
+     seen and logs each NEEDS-YOU under Needs you; pass `--hold <KEY>` after
+     `--commit` for each ticket step 3 held for an offline owner, so the
+     next scan shows it again. TRUNCATED or exit 2: commit nothing and say
+     tickets are unknown. This step reads: never
      change a ticket's status, assignee or fields. Never read the ticket
      tracker's Slack bot DM for this: in one 3-hour sample, 30 of its 37
      messages were about one ticket, and 23 were comment edits.

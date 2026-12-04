@@ -747,13 +747,15 @@ def jira_time(s, what: str) -> dt.datetime:
     raise TicketShape(f"{what} {s!r} is not a Jira time")
 
 
-def ticket_pages(paths: list[str]) -> tuple[list, bool]:
-    """Every page file's issues, in order, and whether the last one ends the result.
-    Paged by startAt, each page must start where the one before stopped."""
-    issues, last = [], False
-    for i, p in enumerate(paths):
+def ticket_pages(pages: list[tuple[str | None, str]]) -> tuple[list, bool, str]:
+    """Every page's issues, in order; whether the last page ends the result; and a key
+    two pages both hold, if any. A page is (the token it was fetched with, its file).
+    Paged by startAt, each page starts where the one before stopped; paged by token,
+    each later page was fetched with the token the page before gave."""
+    issues, last, given, keys, twice = [], False, None, set(), ""
+    for i, (token, p) in enumerate(pages):
         if last:
-            raise TicketShape(f"{paths[i - 1]} says it is the last page, but more pages follow it")
+            raise TicketShape(f"{pages[i - 1][1]} says it is the last page, but more pages follow it")
         try:
             d = json.loads(Path(p).read_text())
         except (OSError, ValueError, RecursionError) as e:
@@ -761,15 +763,24 @@ def ticket_pages(paths: list[str]) -> tuple[list, bool]:
         if not isinstance(d, dict) or not isinstance(d.get("issues"), list):
             raise TicketShape(f"{p}: no `issues` list; Write the ticket tool's result as it returned it")
         if isinstance(d.get("isLast"), bool):
-            last = d["isLast"]
+            if i and token != given:
+                raise TicketShape(f"{p} was fetched with " + (f"token {token!r}" if token else "no --next TOKEN")
+                                  + f", but the page before gives {given!r}: pass --next <the token sent> "
+                                    "before each page after the first")
+            last, given = d["isLast"], d.get("nextPageToken")
+            if not last and not (isinstance(given, str) and given):
+                raise TicketShape(f"{p}: not the last page, and no nextPageToken to fetch the next with")
         elif all(type(d.get(k)) is int for k in ("startAt", "total")):
             if d["startAt"] != len(issues):
                 raise TicketShape(f"{p}: starts at {d['startAt']}, where the pages before end at {len(issues)}")
             last = d["startAt"] + len(d["issues"]) >= d["total"]
         else:
             raise TicketShape(f"{p}: no isLast, or startAt and total, so nothing shows the pages are complete")
+        page_keys = {x.get("key") for x in d["issues"] if isinstance(x, dict) and isinstance(x.get("key"), str)}
+        twice = twice or next(iter(sorted(page_keys & keys)), "")
+        keys |= page_keys
         issues += d["issues"]
-    return issues, last
+    return issues, last, twice
 
 
 def ticket_view(issue) -> dict:
@@ -870,28 +881,47 @@ def tickets_cmd(cfg: dict, argv: list[str]) -> int:
     if argv == ["query"]:
         mark = ticket_mark(cfg, state)
         print(f"jql: {TICKET_JQL}" + (f' AND updated >= "{mark}"' if mark else "") + " ORDER BY updated ASC")
-        print(f"fields: {TICKET_FIELDS}  expand: changelog")
+        print(f"fields: {TICKET_FIELDS}  expand: changelog  maxResults: 100")
         print("then: Write each page the ticket tool returns, as it returned it, to a file of its own, and run "
-              "hub.py tickets FILE [FILE ...] with every page in order")
+              "hub.py tickets FILE [--next TOKEN FILE ...]: every page in order, each after the first fetched by "
+              "token preceded by --next and the token sent")
         return 0
-    commit = argv[:1] == ["--commit"]
-    files = argv[1:] if commit else argv
-    if not files or any(a.startswith("-") for a in files):
-        print("usage: hub.py tickets query | hub.py tickets [--commit] FILE [FILE ...]")
+    usage = ("usage: hub.py tickets query | hub.py tickets [--commit [--hold KEY ...]] FILE [[--next TOKEN] FILE ...]")
+    commit, holds, pages, rest = False, [], [], list(argv)
+    while rest:
+        a = rest.pop(0)
+        if a == "--commit" and not pages:
+            commit = True
+        elif a == "--hold" and commit and rest and TICKET_KEY.fullmatch(rest[0]):
+            holds.append(rest.pop(0))
+        elif a == "--next" and pages and len(rest) >= 2 and not rest[1].startswith("-"):
+            pages.append((rest.pop(0), rest.pop(0)))
+        elif not a.startswith("-"):
+            pages.append((None, a))
+        else:
+            print(usage)
+            return 2
+    if not pages:
+        print(usage)
         return 2
+    again = " ".join(("--next " + t + " " if t else "") + p for t, p in pages)
     try:
-        issues, complete = ticket_pages(files)
+        issues, complete, twice = ticket_pages(pages)
         views = {v["key"]: v for v in map(ticket_view, issues)}
         accounts = {v["assignee"] for v in views.values()}
         if len(accounts) > 1 or (state.get("me") and accounts - {state["me"]}):
             raise TicketShape("the result holds tickets assigned to someone else, so the query was not "
                               "`assignee = currentUser()`")
+        if set(holds) - set(views):
+            raise TicketShape(f"--hold {', '.join(sorted(set(holds) - set(views)))}: not in this result")
     except TicketShape as e:
         print(f"tickets: {e}. Nothing routed or recorded: say tickets are unknown this scan")
         return 2
-    if not complete:
-        print("TRUNCATED: the pages stop short of the end. Read the next page and pass every page in order; "
-              "nothing recorded")
+    if not complete or twice:
+        print("TRUNCATED: " + (f"{twice} is on two pages: a ticket changed while they were read, so another may "
+                               "have been skipped. Read every page again" if twice else
+                               "the pages stop short of the end. Read the next page and pass every page in order")
+              + "; nothing recorded")
         return 1
     me = state.get("me") or next(iter(accounts), "")
     first = "polled" not in state
@@ -909,23 +939,29 @@ def tickets_cmd(cfg: dict, argv: list[str]) -> int:
     for line in lines:
         print(line)
     if commit:
+        # Logged before the snapshot: a crash between the two shows a row twice, rather than none.
+        for v, ev in needs:
+            if v["key"] not in holds:
+                log_event(cfg, "asked", "a ticket assigned to you that no session owns", ref=v["link"],
+                          needs_user=True, detail=f"{ev}; name its session with hub.py owner {v['key']} SESSION")
         for v in kept:
+            if v["key"] in holds:
+                continue
             old = seen.get(v["key"]) or {}
             seen[v["key"]] = {"status": v["status"], "comments": v["comment_total"],
                               "last_comment": max([old.get("last_comment", 0)] + [c["id"] for c in v["comments"]]),
                               "updated": v["updated"].isoformat()}
-        write_whole(path, json.dumps({**state, "me": me, "polled": now().isoformat(), "tickets": seen,
+        polled = min([now()] + [views[k]["updated"] for k in holds])
+        write_whole(path, json.dumps({**state, "me": me, "polled": polled.isoformat(), "tickets": seen,
                                       "owners": owners}, indent=1) + "\n")
-        for v, ev in needs:
-            log_event(cfg, "asked", "a ticket assigned to you that no session owns", ref=v["link"], needs_user=True,
-                      detail=f"{ev}; name its session with hub.py owner {v['key']} SESSION")
     if first:
         print(f"tickets: first run, {len(kept)} read" + (" and recorded as seen; nothing routed" if commit else
-              f"; --commit records them as seen and routes nothing\nthen: hub.py tickets --commit {' '.join(files)}"))
+              f"; --commit records them as seen and routes nothing\nthen: hub.py tickets --commit {again}"))
         return 0
     print(f"tickets: {len(kept)} read ({len(views) - len(kept)} filed by you, skipped); {len(lines)} with news: "
           f"{len(lines) - len(needs)} to route, {len(needs)} for you" + (
-              "; recorded" if commit else f"\nthen: route them, then hub.py tickets --commit {' '.join(files)}"))
+              "; recorded" + (f", {len(holds)} held to show again next scan" if holds else "") if commit else
+              f"\nthen: route them, then hub.py tickets --commit [--hold KEY for each owner offline] {again}"))
     return 0
 
 

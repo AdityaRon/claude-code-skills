@@ -6,15 +6,19 @@ Mutations (run.py --mutate applies each and expects this file to fail):
   my-comment-news: hub.py: `theirs = [c for c in new if c["by"] != me]` => `theirs = new`
   my-status-news: hub.py: `if not by or by[-1] != me:` => `if True:`
   routes-by-prefix: hub.py: `owner = (owners.get(v["key"]) or {}).get("peer")` => `owner = (owners.get(v["key"]) or {"peer": "prefix-session"}).get("peer")`
-  truncated-commits: hub.py: `    if not complete:
-        print("TRUNCATED` => `    if False:
-        print("TRUNCATED`
+  truncated-commits: hub.py: `if not complete or twice:` => `if twice:`
+  twice-ignored: hub.py: `if not complete or twice:` => `if not complete:`
   page-gap-ok: hub.py: `if d["startAt"] != len(issues):` => `if False:`
+  token-unchecked: hub.py: `if i and token != given:` => `if False:`
   last-then-more-ok: hub.py: `        if last:
-            raise TicketShape(f"{paths[i - 1]} says` => `        if False:
-            raise TicketShape(f"{paths[i - 1]} says`
-  needs-you-unlogged: hub.py: `            log_event(cfg, "asked", "a ticket assigned to you that no session owns"` => `            (cfg, "asked", "a ticket assigned to you that no session owns"`
-  mark-not-advanced: hub.py: `"polled": now().isoformat(), "tickets": seen,` => `"tickets": seen,`
+            raise TicketShape(f"{pages[i - 1][1]} says` => `        if False:
+            raise TicketShape(f"{pages[i - 1][1]} says`
+  needs-you-unlogged: hub.py: `                log_event(cfg, "asked", "a ticket assigned to you that no session owns"` => `                (cfg, "asked", "a ticket assigned to you that no session owns"`
+  mark-not-advanced: hub.py: `"polled": polled.isoformat(), "tickets": seen,` => `"tickets": seen,`
+  hold-recorded: hub.py: `            if v["key"] in holds:
+                continue` => `            if False:
+                continue`
+  hold-moves-the-mark: hub.py: `polled = min([now()] + [views[k]["updated"] for k in holds])` => `polled = now()`
   comment-ids-as-text: hub.py: `comments.append({"id": int(x["id"]),` => `comments.append({"id": x["id"],`
   other-assignee-ok: hub.py: `if len(accounts) > 1 or (state.get("me") and accounts - {state["me"]}):` => `if False:`
   missing-field-ok: hub.py: `    if missing:
@@ -132,7 +136,8 @@ class Tickets(unittest.TestCase):
             rc, lines = self.hub("tickets", f)
             self.assertEqual(lines[0], f"NEEDS-YOU APP-1 {SITE}/browse/APP-1: status To Do to Done by someone the "
                                        "result does not name")
-            self.assertEqual(lines[-1], f"then: route them, then hub.py tickets --commit {f}")
+            self.assertEqual(lines[-1], "then: route them, then hub.py tickets --commit [--hold KEY for each owner "
+                                        f"offline] {f}")
         self.assertEqual(self.needs_you(), [])
 
     def test_what_the_user_did_is_not_news(self):
@@ -173,11 +178,45 @@ class Tickets(unittest.TestCase):
         self.assertEqual(self.hub("tickets", one, gap)[0], 2)
         two = self.page(issue("APP-2"), startAt=1, maxResults=1, total=2)
         self.assertEqual(self.hub("tickets", one, two)[0], 0)
-        a = self.page(issue("APP-1"), isLast=False, nextPageToken="t")
-        b = self.page(issue("APP-2"), isLast=True)
-        self.assertEqual(self.hub("tickets", a, b)[0], 0)
-        self.assertEqual(self.hub("tickets", b, a)[0], 2)
-        self.assertEqual(self.hub("tickets", a)[0], 1)
+        # Paged by token, a later page names the token it was fetched with, so a skipped page shows.
+        a = self.page(issue("APP-1"), isLast=False, nextPageToken="t1")
+        b = self.page(issue("APP-2"), isLast=False, nextPageToken="t2")
+        c = self.page(issue("APP-3"), isLast=True)
+        self.assertEqual(self.hub("tickets", a, "--next", "t1", b, "--next", "t2", c)[0], 0)
+        for argv in ((a, c), (a, "--next", "t2", c), (b, "--next", "t1", a), (c, a)):
+            rc, lines = self.hub("tickets", *argv)
+            self.assertEqual(rc, 2, (argv, lines))
+        self.assertEqual(self.hub("tickets", a, "--next", "t1", b)[0], 1)
+        self.assertEqual(self.hub("tickets", self.page(issue("APP-1"), isLast=False))[0], 2)
+
+    def test_a_ticket_on_two_pages_means_reading_again(self):
+        # Ordered by updated, a ticket changed mid-read moves to a later page and pushes another off.
+        self.seed(issue("APP-1"))
+        one = self.page(issue("APP-1"), issue("APP-2"), startAt=0, maxResults=2, total=3)
+        two = self.page(issue("APP-1", status="Done"), startAt=2, maxResults=2, total=3)
+        rc, lines = self.hub("tickets", "--commit", one, two)
+        self.assertEqual(rc, 1)
+        self.assertIn("APP-1 is on two pages", lines[0])
+        self.assertNotIn("APP-2", (self.env.state / "tickets.json").read_text())
+
+    def test_a_held_ticket_shows_again_next_scan(self):
+        # Step 3 holds an offline owner's items; recorded as seen, the ticket's news would be gone.
+        self.seed(issue("APP-1"), issue("APP-2"))
+        self.hub("owner", "APP-1", "app-session")
+        news = self.page(issue("APP-1", status="Done", updated="2026-11-25T10:00:00.000-0800"),
+                         issue("APP-2", status="Done", updated="2026-12-03T10:00:00.000-0800"))
+        rc, lines = self.hub("tickets", "--commit", "--hold", "APP-1", "--hold", "APP-2", news,
+                             now="2026-12-03T18:00:00Z")
+        self.assertEqual(rc, 0)
+        self.assertTrue(lines[-1].endswith("; recorded, 2 held to show again next scan"), lines)
+        self.assertEqual(self.needs_you(), [])
+        self.assertIn('updated >= "2026-11-24"', self.hub("tickets", "query", now="2026-12-03T18:05:00Z")[1][0])
+        rc, lines = self.hub("tickets", "--commit", news, now="2026-12-03T18:10:00Z")
+        self.assertEqual([ln.split()[:2] for ln in lines[:2]], [["ROUTE", "app-session"], ["NEEDS-YOU", "APP-2"]])
+        self.assertEqual(self.hub("tickets", news)[1][0], "tickets: 2 read (0 filed by you, skipped); 0 with news: "
+                                                          "0 to route, 0 for you")
+        self.assertEqual(self.hub("tickets", "--commit", "--hold", "APP-9", news)[0], 2)
+        self.assertEqual(self.hub("tickets", "--hold", "APP-1", news)[0], 2)
 
     def test_a_result_it_cannot_read_records_nothing(self):
         self.seed(issue("APP-1"))
