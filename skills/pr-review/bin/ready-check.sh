@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+# ready-check.sh PR [--reviewed-sha SHA] [--repo OWNER/REPO]
+# Required checks green (pass or skipping; all reported checks when the branch
+# requires none) and, with --reviewed-sha, the head is that sha.
+# Exit 0 ready; 1 not ready, or no checks reported yet; 2 a usage or gh error.
+set -u
+
+usage() { sed -n '2,4p' "$0" | sed 's/^# \{0,1\}//'; }
+
+PR="" SHA=""
+SHORT_SHA='^[0-9a-f]{7,64}$' FULL_SHA='^[0-9a-f]{40,64}$'
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --reviewed-sha) [[ $# -ge 2 ]] || { usage >&2; exit 2; }; SHA=$2; shift 2 ;;
+    --repo) [[ $# -ge 2 ]] || { usage >&2; exit 2; }; export GH_REPO=$2; shift 2 ;;
+    -h|--help) usage; exit 0 ;;
+    -*) usage >&2; exit 2 ;;
+    *) [[ -z "$PR" ]] || { usage >&2; exit 2; }; PR=$1; shift ;;
+  esac
+done
+[[ -n "$PR" ]] || { usage >&2; exit 2; }
+for t in gh jq; do
+  command -v "$t" >/dev/null || { echo "ready-check: $t is not on PATH"; exit 2; }
+done
+if [[ -n "$SHA" ]] && ! [[ "$SHA" =~ $SHORT_SHA ]]; then
+  echo "ready-check: --reviewed-sha wants a hex sha of 7 or more characters, not '$SHA'"; exit 2
+fi
+
+RC=0
+HEAD=$(gh pr view "$PR" --json headRefOid --jq .headRefOid 2>&1)
+if ! [[ "$HEAD" =~ $FULL_SHA ]]; then
+  echo "ready-check: gh pr view $PR gave no head sha: $HEAD"; exit 2
+fi
+echo "head: $HEAD"
+if [[ -n "$SHA" && "$HEAD" != "$SHA"* ]]; then
+  echo "NOT READY: the head is not the reviewed $SHA: delegate a review of $SHA..$HEAD"
+  RC=1
+fi
+
+# The JSON when gh printed an array, whatever its exit status (it exits non-zero
+# for pending checks in some versions); otherwise its message, and status 1.
+checks() {   # [--required]
+  local out
+  out=$(gh pr checks "$PR" "$@" --json name,bucket 2>&1)
+  if printf '%s' "$out" | jq -e 'type == "array"' >/dev/null 2>&1; then printf '%s' "$out"; return 0; fi
+  printf '%s' "$out"; return 1
+}
+# gh lists only checks that have reported, and says "no required checks" both
+# when the branch requires none and when none of its required ones has run yet.
+# A protected branch whose list this token cannot see is an error, not none.
+PROTECTED_NAMES='if .protected == true and (.protection.required_status_checks.contexts | type) != "array"
+  then error("the branch is protected, and its required checks are not visible to this token")
+  else (.protection.required_status_checks.contexts // [] | .[]) end'
+required_names() {
+  local base prot rules
+  base=$(gh pr view "$PR" --json baseRefName --jq .baseRefName 2>&1) || { printf '%s' "$base"; return 1; }
+  prot=$(gh api "repos/{owner}/{repo}/branches/$base" --jq "$PROTECTED_NAMES" 2>&1) || { printf '%s' "$prot"; return 1; }
+  rules=$(gh api "repos/{owner}/{repo}/rules/branches/$base" \
+    --jq '.[] | select(.type == "required_status_checks") | .parameters.required_status_checks[].context' 2>&1) \
+    || { printf '%s' "$rules"; return 1; }
+  printf '%s\n%s\n' "$prot" "$rules" | grep -v '^$' | sort -u
+}
+if ! WANT=$(required_names); then
+  echo "ready-check: could not read the base branch's required checks: $WANT"; exit 2
+fi
+SCOPE=required
+if ! LIST=$(checks --required); then
+  case "$LIST" in
+    *"no required checks"*)
+      SCOPE="all reported (gh reports no required ones)"
+      if ! LIST=$(checks); then
+        case "$LIST" in
+          *"no checks reported"*) echo "NOT READY: no checks reported on this head: CI has not started, or runs none"; exit 1 ;;
+          *) echo "ready-check: gh pr checks $PR failed: $LIST"; exit 2 ;;
+        esac
+      fi ;;
+    *"no checks reported"*) echo "NOT READY: no checks reported on this head: CI has not started, or runs none"; exit 1 ;;
+    *) echo "ready-check: gh pr checks $PR --required failed: $LIST"; exit 2 ;;
+  esac
+fi
+N=$(printf '%s' "$LIST" | jq 'length')
+BAD=$(printf '%s' "$LIST" | jq -r '.[] | select(.bucket != "pass" and .bucket != "skipping") | "\(.bucket)\t\(.name)"')
+if [[ "$N" -eq 0 ]]; then
+  echo "NOT READY: no checks reported on this head: CI has not started, or runs none"; exit 1
+fi
+if [[ -n "$BAD" ]]; then
+  while IFS=$'\t' read -r b n; do echo "NOT READY: $n is $b"; done <<< "$BAD"
+  RC=1
+fi
+HAVE=$(printf '%s' "$LIST" | jq -r '.[].name')
+MISSING=0
+while IFS= read -r n; do
+  [[ -z "$n" ]] && continue
+  if ! printf '%s\n' "$HAVE" | grep -Fxq -- "$n"; then
+    echo "NOT READY: $n is required and has not reported on this head"; MISSING=$((MISSING + 1)); RC=1
+  fi
+done <<< "$WANT"
+AFTER=$(gh pr view "$PR" --json headRefOid --jq .headRefOid 2>&1)
+if [[ "$AFTER" != "$HEAD" ]]; then
+  echo "NOT READY: the head moved to $AFTER while this ran: run it again"; RC=1
+fi
+echo "checks: $N read, $SCOPE; $(printf '%s\n' "$BAD" | grep -c . | tr -d ' ') not green, $MISSING required not reported"
+if [[ $RC -eq 0 && -n "$SHA" ]]; then
+  echo "READY"
+elif [[ $RC -eq 0 ]]; then
+  echo "READY (checks only: no --reviewed-sha, so the head was not compared with a review)"
+fi
+exit "$RC"
