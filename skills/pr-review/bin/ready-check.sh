@@ -47,11 +47,14 @@ checks() {   # [--required]
 }
 # gh lists only checks that have reported, and says "no required checks" both
 # when the branch requires none and when none of its required ones has run yet.
+# A protected branch whose list this token cannot see is an error, not none.
+PROTECTED_NAMES='if .protected == true and (.protection.required_status_checks.contexts | type) != "array"
+  then error("the branch is protected, and its required checks are not visible to this token")
+  else (.protection.required_status_checks.contexts // [] | .[]) end'
 required_names() {
   local base prot rules
   base=$(gh pr view "$PR" --json baseRefName --jq .baseRefName 2>&1) || { printf '%s' "$base"; return 1; }
-  prot=$(gh api "repos/{owner}/{repo}/branches/$base" \
-    --jq '.protection.required_status_checks.contexts // [] | .[]' 2>&1) || { printf '%s' "$prot"; return 1; }
+  prot=$(gh api "repos/{owner}/{repo}/branches/$base" --jq "$PROTECTED_NAMES" 2>&1) || { printf '%s' "$prot"; return 1; }
   rules=$(gh api "repos/{owner}/{repo}/rules/branches/$base" \
     --jq '.[] | select(.type == "required_status_checks") | .parameters.required_status_checks[].context' 2>&1) \
     || { printf '%s' "$rules"; return 1; }

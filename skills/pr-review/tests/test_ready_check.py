@@ -15,6 +15,7 @@ Mutations (run.py --mutate applies each and expects this file to fail):
   api-failure-ignored: ready-check.sh: `  echo "ready-check: could not read the base branch's required checks: $WANT"; exit 2` => `  WANT=""`
   head-move-unseen: ready-check.sh: `if [[ "$AFTER" != "$HEAD" ]]; then` => `if false; then`
   checks-only-unlabelled: ready-check.sh: `if [[ $RC -eq 0 && -n "$SHA" ]]; then` => `if [[ $RC -eq 0 ]]; then`
+  hidden-list-is-none: ready-check.sh: `if .protected == true and (.protection.required_status_checks.contexts | type) != "array"` => `if false`
 """
 from __future__ import annotations
 
@@ -30,12 +31,12 @@ SCRIPT = Path(__file__).resolve().parent.parent / "bin" / "ready-check.sh"
 HEAD = "a" * 40
 
 # gh pr view prints the head (FAKE_HEAD2 from its second call on) or the base;
-# gh api prints the branch's required names as its --jq would, FAKE_PROTECTED
-# for branch protection and FAKE_RULES for rulesets; gh pr checks prints
+# gh api runs the script's own --jq over FAKE_BRANCH (the branch, with its
+# protection) or FAKE_RULES (the rulesets' rules), as GitHub returns them; gh pr checks prints
 # FAKE_REQUIRED (with --required) or FAKE_ALL as JSON, or the message gh gives
 # when there are none. FAKE_CHECKS_RC is gh's status for a JSON answer (8: some pending).
 FAKE_GH = r"""#!/usr/bin/env bash
-printf '%s GH_REPO=%s\n' "$*" "${GH_REPO:-}" >> "$FAKE_LOG"
+args="$*"; printf '%s GH_REPO=%s\n' "${args//$'\n'/ }" "${GH_REPO:-}" >> "$FAKE_LOG"
 case "$1 $2" in
   "pr view")
     [[ " $* " == *" baseRefName "* ]] && { echo main; exit 0; }
@@ -43,11 +44,11 @@ case "$1 $2" in
     if grep -q headRefOid "$FAKE_LOG.views" 2>/dev/null && [[ -n "${FAKE_HEAD2:-}" ]]; then echo "$FAKE_HEAD2"
     else echo "$FAKE_HEAD"; fi
     echo headRefOid >> "$FAKE_LOG.views" ;;
-  "api repos/{owner}/{repo}/branches/main")
+  "api repos/{owner}/{repo}/"*)
     [[ -n "${FAKE_API_FAIL:-}" ]] && { echo "HTTP 403: Resource not accessible" >&2; exit 1; }
-    [[ -n "${FAKE_PROTECTED:-}" ]] && printf '%s\n' "$FAKE_PROTECTED"; exit 0 ;;
-  "api repos/{owner}/{repo}/rules/branches/main")
-    [[ -n "${FAKE_RULES:-}" ]] && printf '%s\n' "$FAKE_RULES"; exit 0 ;;
+    q=""; prev=""; for a in "$@"; do [[ "$prev" == --jq ]] && q=$a; prev=$a; done
+    case "$2" in */rules/branches/main) doc=$FAKE_RULES ;; */branches/main) doc=$FAKE_BRANCH ;; *) exit 3 ;; esac
+    printf '%s' "$doc" | jq -r "$q" ;;
   "pr checks")
     v=$FAKE_ALL; [[ " $* " == *" --required "* ]] && v=$FAKE_REQUIRED
     case "$v" in
@@ -79,12 +80,20 @@ class ReadyCheck(unittest.TestCase):
         shutil.rmtree(self.dir, ignore_errors=True)
 
     def run_it(self, *args, head=HEAD, required=None, all_=None, rc=0, protected="", rules="", head2="",
-               api_fail=""):
+               api_fail="", branch=None):
         (self.dir / "log.views").unlink(missing_ok=True)
+        names = [n for n in protected.split("\n") if n]
+        if branch is None:
+            branch = {"protected": bool(names), "protection": {
+                "enabled": bool(names), "required_status_checks": {"contexts": names}}}
+        ruleset = [{"type": "pull_request", "parameters": {}}] + [
+            {"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": n}]}}
+            for n in rules.split("\n") if n]
         env = {**os.environ, "PATH": f"{self.dir}:{os.environ['PATH']}", "FAKE_LOG": str(self.log),
                "FAKE_HEAD": head, "GH_REPO": "", "FAKE_REQUIRED": required if required is not None else checks(("ci", "pass")),
                "FAKE_ALL": all_ if all_ is not None else checks(("ci", "pass")), "FAKE_CHECKS_RC": str(rc),
-               "FAKE_PROTECTED": protected, "FAKE_RULES": rules, "FAKE_HEAD2": head2, "FAKE_API_FAIL": api_fail}
+               "FAKE_BRANCH": json.dumps(branch), "FAKE_RULES": json.dumps(ruleset), "FAKE_HEAD2": head2,
+               "FAKE_API_FAIL": api_fail}
         p = subprocess.run(["bash", str(SCRIPT), "17", *args], capture_output=True, text=True, env=env, timeout=30)
         return p.returncode, p.stdout + p.stderr
 
@@ -110,6 +119,12 @@ class ReadyCheck(unittest.TestCase):
         self.assertEqual(rc, 1, out)
         self.assertIn("NOT READY: deploy-preview is required and has not reported", out)
         self.assertEqual(self.run_it(api_fail="1")[0], 2)
+        # A token that may not see a protected branch's list gets the branch without it: not "none".
+        rc, out = self.run_it(required="NONE", branch={"protected": True})
+        self.assertEqual(rc, 2, out)
+        self.assertIn("not visible to this token", out)
+        self.assertEqual(self.run_it(branch={"protected": True, "protection": {"enabled": True,
+                                     "required_status_checks": {"contexts": []}}})[0], 0)
 
     def test_a_head_that_moves_while_it_runs_is_not_ready(self):
         rc, out = self.run_it("--reviewed-sha", HEAD, head2="c" * 40)

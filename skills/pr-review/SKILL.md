@@ -149,7 +149,7 @@ description: How to write, return or delegate a PR review, answer review comment
   one the skip above covers, said in the handoff), with required checks
   green or each red one explained in the handoff: run
   `bash ~/.claude/skills/pr-review/bin/ready-check.sh <PR> --reviewed-sha <sha>`,
-  without `--reviewed-sha` for a skipped review.
+  without `--reviewed-sha` only when the diff's kind skipped the review.
   A commit after the review, a fix for one of its findings included, gets
   a delegated review of the commits since.
 - Then reread the diff yourself for: a guarantee the change states (prompt,
