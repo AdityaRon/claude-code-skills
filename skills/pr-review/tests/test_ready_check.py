@@ -1,4 +1,4 @@
-"""ready-check.sh against a fake gh: required checks green, and the head the review read.
+r"""ready-check.sh against a fake gh: required checks green, and the head the review read.
 
 Mutations (run.py --mutate applies each and expects this file to fail):
   pending-is-green: ready-check.sh: `select(.bucket != "pass" and .bucket != "skipping")` => `select(.bucket != "pass" and .bucket != "skipping" and .bucket != "pending")`
@@ -10,6 +10,11 @@ Mutations (run.py --mutate applies each and expects this file to fail):
   empty-list-ready: ready-check.sh: `if [[ "$N" -eq 0 ]]; then` => `if false; then`
   gh-status-trusted: ready-check.sh: `jq -e 'type == "array"' >/dev/null 2>&1; then printf` => `jq -e 'type == "array"' >/dev/null 2>&1 && false; then printf`
   repo-dropped: ready-check.sh: `export GH_REPO=$2; shift 2 ;;` => `shift 2 ;;`
+  unreported-required-ok: ready-check.sh: `if ! printf '%s\n' "$HAVE" | grep -Fxq -- "$n"; then` => `if false; then`
+  rulesets-unread: ready-check.sh: `printf '%s\n%s\n' "$prot" "$rules"` => `printf '%s\n' "$prot"`
+  api-failure-ignored: ready-check.sh: `  echo "ready-check: could not read the base branch's required checks: $WANT"; exit 2` => `  WANT=""`
+  head-move-unseen: ready-check.sh: `if [[ "$AFTER" != "$HEAD" ]]; then` => `if false; then`
+  checks-only-unlabelled: ready-check.sh: `if [[ $RC -eq 0 && -n "$SHA" ]]; then` => `if [[ $RC -eq 0 ]]; then`
 """
 from __future__ import annotations
 
@@ -24,13 +29,25 @@ from pathlib import Path
 SCRIPT = Path(__file__).resolve().parent.parent / "bin" / "ready-check.sh"
 HEAD = "a" * 40
 
-# gh pr view prints the head; gh pr checks prints FAKE_REQUIRED (with
-# --required) or FAKE_ALL as JSON, or the message gh gives when there are
-# none. FAKE_CHECKS_RC is gh's status for a JSON answer (8: some pending).
+# gh pr view prints the head (FAKE_HEAD2 from its second call on) or the base;
+# gh api prints the branch's required names as its --jq would, FAKE_PROTECTED
+# for branch protection and FAKE_RULES for rulesets; gh pr checks prints
+# FAKE_REQUIRED (with --required) or FAKE_ALL as JSON, or the message gh gives
+# when there are none. FAKE_CHECKS_RC is gh's status for a JSON answer (8: some pending).
 FAKE_GH = r"""#!/usr/bin/env bash
 printf '%s GH_REPO=%s\n' "$*" "${GH_REPO:-}" >> "$FAKE_LOG"
 case "$1 $2" in
-  "pr view") [[ -n "$FAKE_HEAD" ]] || { echo "no pull requests found" >&2; exit 1; }; echo "$FAKE_HEAD" ;;
+  "pr view")
+    [[ " $* " == *" baseRefName "* ]] && { echo main; exit 0; }
+    [[ -n "$FAKE_HEAD" ]] || { echo "no pull requests found" >&2; exit 1; }
+    if grep -q headRefOid "$FAKE_LOG.views" 2>/dev/null && [[ -n "${FAKE_HEAD2:-}" ]]; then echo "$FAKE_HEAD2"
+    else echo "$FAKE_HEAD"; fi
+    echo headRefOid >> "$FAKE_LOG.views" ;;
+  "api repos/{owner}/{repo}/branches/main")
+    [[ -n "${FAKE_API_FAIL:-}" ]] && { echo "HTTP 403: Resource not accessible" >&2; exit 1; }
+    [[ -n "${FAKE_PROTECTED:-}" ]] && printf '%s\n' "$FAKE_PROTECTED"; exit 0 ;;
+  "api repos/{owner}/{repo}/rules/branches/main")
+    [[ -n "${FAKE_RULES:-}" ]] && printf '%s\n' "$FAKE_RULES"; exit 0 ;;
   "pr checks")
     v=$FAKE_ALL; [[ " $* " == *" --required "* ]] && v=$FAKE_REQUIRED
     case "$v" in
@@ -61,19 +78,43 @@ class ReadyCheck(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.dir, ignore_errors=True)
 
-    def run_it(self, *args, head=HEAD, required=None, all_=None, rc=0):
+    def run_it(self, *args, head=HEAD, required=None, all_=None, rc=0, protected="", rules="", head2="",
+               api_fail=""):
+        (self.dir / "log.views").unlink(missing_ok=True)
         env = {**os.environ, "PATH": f"{self.dir}:{os.environ['PATH']}", "FAKE_LOG": str(self.log),
                "FAKE_HEAD": head, "GH_REPO": "", "FAKE_REQUIRED": required if required is not None else checks(("ci", "pass")),
-               "FAKE_ALL": all_ if all_ is not None else checks(("ci", "pass")), "FAKE_CHECKS_RC": str(rc)}
+               "FAKE_ALL": all_ if all_ is not None else checks(("ci", "pass")), "FAKE_CHECKS_RC": str(rc),
+               "FAKE_PROTECTED": protected, "FAKE_RULES": rules, "FAKE_HEAD2": head2, "FAKE_API_FAIL": api_fail}
         p = subprocess.run(["bash", str(SCRIPT), "17", *args], capture_output=True, text=True, env=env, timeout=30)
         return p.returncode, p.stdout + p.stderr
 
     def test_all_required_green_is_ready(self):
-        rc, out = self.run_it(required=checks(("build", "pass"), ("lint", "pass")))
+        rc, out = self.run_it("--reviewed-sha", HEAD, required=checks(("build", "pass"), ("lint", "pass")),
+                              protected="build\nlint")
         self.assertEqual(rc, 0, out)
         self.assertIn(f"head: {HEAD}", out)
-        self.assertIn("checks: 2 read, required; 0 not green", out)
-        self.assertTrue(out.rstrip().endswith("READY"), out)
+        self.assertIn("checks: 2 read, required; 0 not green, 0 required not reported", out)
+        self.assertTrue(out.rstrip().endswith("\nREADY"), out)
+
+    def test_without_a_reviewed_sha_ready_says_it_checked_only_ci(self):
+        rc, out = self.run_it()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("READY (checks only: no --reviewed-sha", out)
+
+    def test_a_required_check_that_has_not_reported_is_not_ready(self):
+        # gh lists only reported checks, and says "no required checks" when none of them has run.
+        rc, out = self.run_it(required=checks(("build", "pass")), protected="build\ne2e")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("NOT READY: e2e is required and has not reported on this head", out)
+        rc, out = self.run_it(required="NONE", all_=checks(("lint", "pass")), rules="deploy-preview")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("NOT READY: deploy-preview is required and has not reported", out)
+        self.assertEqual(self.run_it(api_fail="1")[0], 2)
+
+    def test_a_head_that_moves_while_it_runs_is_not_ready(self):
+        rc, out = self.run_it("--reviewed-sha", HEAD, head2="c" * 40)
+        self.assertEqual(rc, 1, out)
+        self.assertIn(f"the head moved to {'c' * 40} while this ran", out)
 
     def test_one_failing_required_check_is_not_ready(self):
         rc, out = self.run_it(required=checks(("build", "pass"), ("integration", "fail")))
@@ -105,7 +146,7 @@ class ReadyCheck(unittest.TestCase):
     def test_a_branch_that_requires_none_has_every_check_read(self):
         rc, out = self.run_it(required="NONE", all_=checks(("build", "pass"), ("lint", "pass")))
         self.assertEqual(rc, 0, out)
-        self.assertIn("checks: 2 read, all reported (this branch requires none)", out)
+        self.assertIn("checks: 2 read, all reported (gh reports no required ones)", out)
         rc, out = self.run_it(required="NONE", all_=checks(("build", "pass"), ("lint", "fail")))
         self.assertEqual(rc, 1, out)
 

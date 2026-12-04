@@ -45,11 +45,26 @@ checks() {   # [--required]
   if printf '%s' "$out" | jq -e 'type == "array"' >/dev/null 2>&1; then printf '%s' "$out"; return 0; fi
   printf '%s' "$out"; return 1
 }
+# gh lists only checks that have reported, and says "no required checks" both
+# when the branch requires none and when none of its required ones has run yet.
+required_names() {
+  local base prot rules
+  base=$(gh pr view "$PR" --json baseRefName --jq .baseRefName 2>&1) || { printf '%s' "$base"; return 1; }
+  prot=$(gh api "repos/{owner}/{repo}/branches/$base" \
+    --jq '.protection.required_status_checks.contexts // [] | .[]' 2>&1) || { printf '%s' "$prot"; return 1; }
+  rules=$(gh api "repos/{owner}/{repo}/rules/branches/$base" \
+    --jq '.[] | select(.type == "required_status_checks") | .parameters.required_status_checks[].context' 2>&1) \
+    || { printf '%s' "$rules"; return 1; }
+  printf '%s\n%s\n' "$prot" "$rules" | grep -v '^$' | sort -u
+}
+if ! WANT=$(required_names); then
+  echo "ready-check: could not read the base branch's required checks: $WANT"; exit 2
+fi
 SCOPE=required
 if ! LIST=$(checks --required); then
   case "$LIST" in
     *"no required checks"*)
-      SCOPE="all reported (this branch requires none)"
+      SCOPE="all reported (gh reports no required ones)"
       if ! LIST=$(checks); then
         case "$LIST" in
           *"no checks reported"*) echo "NOT READY: no checks reported on this head: CI has not started, or runs none"; exit 1 ;;
@@ -69,6 +84,22 @@ if [[ -n "$BAD" ]]; then
   while IFS=$'\t' read -r b n; do echo "NOT READY: $n is $b"; done <<< "$BAD"
   RC=1
 fi
-echo "checks: $N read, $SCOPE; $(printf '%s\n' "$BAD" | grep -c . | tr -d ' ') not green"
-[[ $RC -eq 0 ]] && echo "READY"
+HAVE=$(printf '%s' "$LIST" | jq -r '.[].name')
+MISSING=0
+while IFS= read -r n; do
+  [[ -z "$n" ]] && continue
+  if ! printf '%s\n' "$HAVE" | grep -Fxq -- "$n"; then
+    echo "NOT READY: $n is required and has not reported on this head"; MISSING=$((MISSING + 1)); RC=1
+  fi
+done <<< "$WANT"
+AFTER=$(gh pr view "$PR" --json headRefOid --jq .headRefOid 2>&1)
+if [[ "$AFTER" != "$HEAD" ]]; then
+  echo "NOT READY: the head moved to $AFTER while this ran: run it again"; RC=1
+fi
+echo "checks: $N read, $SCOPE; $(printf '%s\n' "$BAD" | grep -c . | tr -d ' ') not green, $MISSING required not reported"
+if [[ $RC -eq 0 && -n "$SHA" ]]; then
+  echo "READY"
+elif [[ $RC -eq 0 ]]; then
+  echo "READY (checks only: no --reviewed-sha, so the head was not compared with a review)"
+fi
 exit "$RC"

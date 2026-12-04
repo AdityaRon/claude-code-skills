@@ -98,7 +98,8 @@ description: How to write, return or delegate a PR review, answer review comment
   goes under what you did not read. A count names its filter ("0 with
   differing props", not "0 found"); a parity claim names the flag or mode
   it held under. For each branch or mapping a test is said to cover,
-  delete it and run the nearest test file.
+  delete it in a throwaway worktree at that head and run the nearest test
+  file.
 - A delegated reviewer does not delegate.
 - Delegating: say who the review is for (approver or author) and give the
   base..head range and the PR's stated purpose, not session history, your
@@ -144,9 +145,11 @@ description: How to write, return or delegate a PR review, answer review comment
   states only what you ran at this head: a reviewer's "matches" or
   "passes" is a lead to re-run, and a generated or baseline file is
   regenerated, not edited.
-- Mark ready, or re-request, only at a head a fresh-context review read,
-  with required checks green or each red one explained in the handoff: run
-  `bash ~/.claude/skills/pr-review/bin/ready-check.sh <PR> --reviewed-sha <sha>`.
+- Mark ready, or re-request, only at a head a fresh-context review read (or
+  one the skip above covers, said in the handoff), with required checks
+  green or each red one explained in the handoff: run
+  `bash ~/.claude/skills/pr-review/bin/ready-check.sh <PR> --reviewed-sha <sha>`,
+  without `--reviewed-sha` for a skipped review.
   A commit after the review, a fix for one of its findings included, gets
   a delegated review of the commits since.
 - Then reread the diff yourself for: a guarantee the change states (prompt,
