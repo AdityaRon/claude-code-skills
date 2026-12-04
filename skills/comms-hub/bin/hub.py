@@ -251,7 +251,10 @@ def load_config(explicit: str | None = None) -> dict:
                           "and the Slack tools cannot delete it")
     se = cfg.setdefault("session", {})
     # 150k compacted at ~118k with 77-94k back after each: 10 compactions in a day.
-    se.setdefault("compact_window", 600_000)
+    # 600k compacted about once a day, but every call reread up to 566k: a median
+    # of 335-382k a call, 214M cache-read tokens a day on one machine (12-02).
+    # Replaying those calls, 300k reads ~41% less at ~4 compactions a day.
+    se.setdefault("compact_window", 300_000)
     se.setdefault("mcp_timeout_ms", 120_000)
     if not isinstance(se["compact_window"], int) or not 100_000 <= se["compact_window"] <= 1_000_000:
         raise ConfigError(f"{path}: session.compact_window must be 100000 to 1000000 tokens, not {se['compact_window']!r}")
@@ -488,6 +491,11 @@ def launch_problems(cfg: dict, env) -> list[str]:
 
 # Room a compaction must leave to work in: below it, the session compacts again within a tick or two.
 ROOM_MIN = 100_000
+# Room to suggest leaving after a compaction. Every call rereads the whole
+# context, so room is paid for on every call. One machine grew ~478k a day
+# (88k to 566k); a replay of it put 300k at ~4 compactions a day for ~41% less
+# cache-read (an estimate that leaves out the compactions' own calls).
+ROOM_WANT = 200_000
 
 
 def projects_root() -> Path:
@@ -523,6 +531,29 @@ def tick_transcript(root: Path, prompt: str = "comms-hub tick", days: int = 2) -
     return None
 
 
+CONTEXT_KEYS = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
+
+
+def call_usage(d) -> tuple[str, int] | None:
+    """(message id or "", context tokens: input plus cache read and write) for a
+    transcript row a model call of this session wrote, else None: any other row,
+    a subagent's, or one whose fields are not the shapes a call writes. A row
+    that is not skips itself; it never ends the read of the rest."""
+    if not isinstance(d, dict) or d.get("type") != "assistant" or d.get("isSidechain"):
+        return None
+    m = d.get("message")
+    u = m.get("usage") if isinstance(m, dict) else None
+    if not isinstance(u, dict):
+        return None
+    n = [u.get(k) or 0 for k in CONTEXT_KEYS]
+    mid = m.get("id") or ""
+    if not all(type(v) is int and v >= 0 for v in n) or not isinstance(mid, str):
+        return None
+    if not sum(n):   # a <synthetic> row, which no model call wrote
+        return None
+    return mid, sum(n)
+
+
 def compaction_baseline(path: Path) -> tuple[int, int | None, str]:
     """(compactions, tokens the latest left, when): the context the first call
     after the latest compact_boundary carried, input plus cache read and write."""
@@ -532,21 +563,52 @@ def compaction_baseline(path: Path) -> tuple[int, int | None, str]:
             if "compact_boundary" in line:
                 try:
                     d = json.loads(line)
-                except ValueError:
+                except (ValueError, RecursionError):
                     continue
-                if d.get("type") == "system" and d.get("subtype") == "compact_boundary":
+                if isinstance(d, dict) and d.get("type") == "system" and d.get("subtype") == "compact_boundary":
                     count, base, when, after = count + 1, None, d.get("timestamp") or "", True
                 continue
             if after and '"assistant"' in line and '"usage"' in line:
                 try:
-                    u = ((json.loads(line).get("message") or {}).get("usage")) or {}
-                except ValueError:
+                    call = call_usage(json.loads(line))
+                except (ValueError, RecursionError):
                     continue
-                if u:
-                    base = sum(int(u.get(k) or 0) for k in
-                               ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
-                    after = False
-    return count, base, when
+                if call:
+                    base, after = call[1], False
+    return count, base, when if isinstance(when, str) else ""
+
+
+def context_median(path: Path, since: dt.datetime) -> tuple[int | None, int]:
+    """(median context a call carried, calls): each model call since `since`,
+    input plus cache read and write, which is what every call rereads. One call
+    writes an assistant row per content block, each with the same usage, so a
+    call counts once by its message id; a subagent's rows are not this session's."""
+    calls: dict[str, int] = {}
+    with path.open(errors="replace") as f:
+        for line in f:
+            if '"assistant"' not in line or '"usage"' not in line:
+                continue
+            try:
+                d = json.loads(line)
+                call = call_usage(d)
+                ts = d.get("timestamp") if call else None
+                at = parse_time(ts) if isinstance(ts, str) else None
+            except (ValueError, RecursionError):
+                continue
+            if call is None or at is None or at < since:
+                continue
+            calls[call[0] or f"row{len(calls)}"] = call[1]
+    if not calls:
+        return None, 0
+    v = sorted(calls.values())
+    mid = len(v) // 2
+    return (v[mid] if len(v) % 2 else (v[mid - 1] + v[mid]) // 2), len(v)
+
+
+def window_for(base: int) -> int:
+    """The window to suggest: what a compaction left plus ROOM_WANT, rounded up
+    to the next 50k, at most the 1M the config takes."""
+    return min(1_000_000, -(-(base + ROOM_WANT) // 50_000) * 50_000)
 
 
 def compaction_lines(cfg: dict, transcript: Path | None, since: dt.datetime | None = None) -> list[str]:
@@ -554,6 +616,7 @@ def compaction_lines(cfg: dict, transcript: Path | None, since: dt.datetime | No
     newest tick transcript is the stopped session's until the first tick fires,
     and its figures once read as this session's."""
     window = cfg["session"]["compact_window"]
+    restart = "then restart the session with the command `hub.py launch` prints"
     if transcript is None:
         return [f"compact: window {window}; no transcript with a 'comms-hub tick' prompt in the last 2 days, "
                 "so what a compaction leaves is unknown (--transcript FILE names one)"]
@@ -563,16 +626,26 @@ def compaction_lines(cfg: dict, transcript: Path | None, since: dt.datetime | No
                 f"session passed its launch check at {since.astimezone(zone(cfg)):%H:%M}, so it is a stopped "
                 "session's: what a compaction leaves waits for this session's first tick"]
     count, base, when = compaction_baseline(transcript)
+    median, calls = context_median(transcript, now() - dt.timedelta(days=1))
+    context = (f"context: median {median // 1000}k a call over the last day ({calls} calls); each call rereads it"
+               if median is not None else f"context: {where} made no call in the last day")
     if not count:
-        return [f"compact: window {window}; {where} has not compacted yet"]
+        return [f"compact: window {window}; {where} has not compacted yet", context]
     if base is None:
-        return [f"compact: window {window}; {where} compacted {count}x, nothing has run since the latest"]
+        return [f"compact: window {window}; {where} compacted {count}x, nothing has run since the latest", context]
     lines = [f"compact: window {window}; {where} compacted {count}x, the latest at {when[:16]} left {base // 1000}k, "
-             f"so {max(0, window - base) // 1000}k to work in"]
+             f"so {max(0, window - base) // 1000}k to work in", context]
+    want = window_for(base)
     if window - base < ROOM_MIN:
+        raise_to = (f"raise session.compact_window only as far as the room needs: {want}, what the latest compaction "
+                    f"left plus {ROOM_WANT // 1000}k, {restart}" if want > window else
+                    f"{window} is the most session.compact_window takes, so look at what a compaction keeps")
         lines.append(f"WARN: under {ROOM_MIN // 1000}k to work in after a compaction: the session compacts again "
-                     "within a tick or two. Raise session.compact_window (600000 on a 1M-context model), then "
-                     "restart the session with the command `hub.py launch` prints")
+                     f"within a tick or two. Every call rereads the whole context, so {raise_to}")
+    elif window > want:
+        lines.append(f"note: window {window} is above {want}, what the latest compaction left plus "
+                     f"{ROOM_WANT // 1000}k. Every call rereads the context up to the window, so a smaller one "
+                     f"rereads less: set session.compact_window to {want}, {restart}")
     return lines
 
 
