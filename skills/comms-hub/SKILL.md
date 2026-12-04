@@ -307,6 +307,25 @@ whole context.
      none to read, log `--kind blocked --needs-user "mention search truncated"`
      and say mentions are truncated, never quiet. A tick that ends before this
      records nothing, so the next tick searches the gap too.
+   - Tickets others assigned to the user, with `scan: full` only, and only
+     when step 0 recorded a `tickets` tool: `PY B/hub.py tickets query`
+     prints the JQL, the fields and the expand to send it. Write each page
+     the tool returns, as it returned it, to `<job tmp>/tickets-N.json`
+     (never a summary of it: that is where fields get lost), then
+     `PY B/hub.py tickets <every page, in order>`, with `--next <the token
+     sent>` before each page fetched by a page token. Each `ROUTE <session>`
+     line goes to that session in step 3, as a ticket item. Each
+     `NEEDS-YOU` line is a ticket no session owns: report it, and when the
+     user names one, `PY B/hub.py owner <KEY> <session>`. After step 3
+     has routed them,
+     `PY B/hub.py tickets --commit <the same pages>`, which records them as
+     seen and logs each NEEDS-YOU under Needs you; pass `--hold <KEY>` after
+     `--commit` for each ticket step 3 held for an offline owner, so the
+     next scan shows it again. TRUNCATED or exit 2: commit nothing and say
+     tickets are unknown. This step reads: never
+     change a ticket's status, assignee or fields. Never read the ticket
+     tracker's Slack bot DM for this: in one 3-hour sample, 30 of its 37
+     messages were about one ticket, and 23 were comment edits.
 3. **Route** every event: a review, a comment, a Slack reply. For a Slack
    reply, first `PY B/hub.py routed <its permalink>`: an `owner:` line names
    the session that drafted the hub's last message in that thread, and that
@@ -314,7 +333,9 @@ whole context.
    once routed from memory of who drafted what). Otherwise the owner is the
    `routing` entry (`PY B/hub.py config` prints them) whose `repos` holds the
    PR's repo, whose `tickets` holds the ticket key's prefix, or whose
-   `channels` holds the Slack channel of a post that names nobody. Run ListAgents
+   `channels` holds the Slack channel of a post that names nobody. A ticket
+   from step 2's ticket step goes only to the session its `ROUTE` line
+   names, never by prefix: every session shares one project. Run ListAgents
    now, at routing time, and confirm the owner is listed. An owner listed only
    as an offline Remote Control row may be restarting: leave its items
    unrouted for the next tick, and neither send nor ask the user this tick (a
@@ -528,6 +549,7 @@ whole context.
 | `trigger.json` | the tick's trigger and when it was created, for its 7-day expiry |
 | `tick.json` | when the last full scan finished (`queue.py scan` records it, or `window --full-done` by hand), and where the last mention searches that all reached started (`queries --reached`) |
 | `threads.json` | each thread the hub sent into for a peer in the last two weeks, with that peer, which owns its replies |
+| `tickets.json` | each ticket others assigned to the user as last seen (status, comments, updated), the session that owns each (`hub.py owner KEY SESSION`), and when the last complete poll ran |
 | `last-scan` | when the last scan started, BLOCKED or not; the panel calls an older `prs.json` stale |
 | `prs.json` | the last scan that did not end BLOCKED: each open PR I review or authored, which the panel's PRS section reads |
 | `prs-checked.json` | what `queue.py check` read of those PRs since that scan; the panel lays it over prs.json, and ignores one for an older scan |
