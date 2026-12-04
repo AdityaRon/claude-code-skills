@@ -37,6 +37,17 @@ review state and CI state. Imported by the scripts beside it; run directly:
   hub.py owner CHANNEL TS PEER
                       PEER owns the replies in the thread at TS for 14 days: what --record-sent
                       records for a send it knows the thread of, by hand for one it does not
+  hub.py owner KEY PEER
+                      PEER owns ticket KEY (PROJ-12): what `tickets` finds on it routes there
+  hub.py tickets query
+                      the JQL for tickets others assigned to the user, updated since the last
+                      complete poll less a day, and the fields to ask for
+  hub.py tickets [--commit] FILE [FILE ...]
+                      read the ticket tool's result pages, as it returned them: a ROUTE line per
+                      owned ticket with news (assigned, a comment or a status change by someone
+                      else), NEEDS-YOU for one no session owns; --commit records them as seen and
+                      logs each NEEDS-YOU under Needs you. A first run records and routes nothing.
+                      Exit 1 TRUNCATED, 2 for a result it cannot read; neither records anything
   hub.py returned SESSION LINK [LINK ...] | SESSION --all WHY
                       SESSION reported back: closes its open routed rows on each LINK (a PR, a
                       ticket or a Slack thread), or with --all every one, WHY the panel's text;
@@ -696,6 +707,233 @@ def thread_owner(cfg: dict, text: str) -> dict | None:
     """The owner of the thread `text` names, if the hub sent into it for a peer lately."""
     owners = thread_owners(cfg).values()
     return next((v for ts in slack_ts(text) for v in owners if v.get("ts") == ts), None)
+
+
+# ---- tickets others assign to the user ---------------------------------------
+
+TICKET_KEY = re.compile(r"[A-Z][A-Z0-9]+-\d+")
+TICKET_FIELDS = "assignee,reporter,status,updated,comment"
+TICKET_JQL = 'assignee = currentUser() AND (reporter != currentUser() OR reporter is EMPTY)'
+
+
+class TicketShape(ValueError):
+    """A ticket result this step does not know: nothing is routed or recorded from it."""
+
+
+def ticket_state(cfg: dict) -> dict:
+    p = state_dir(cfg) / "tickets.json"
+    if not p.is_file():
+        return {}
+    d = json.loads(p.read_text())
+    if not isinstance(d, dict):
+        raise ValueError("not a JSON object")
+    return d
+
+
+def _account(v, what: str, empty_ok: bool = False) -> str:
+    if v is None and empty_ok:
+        return ""
+    if not isinstance(v, dict) or not isinstance(v.get("accountId"), str) or not v["accountId"]:
+        raise TicketShape(f"{what} has no accountId")
+    return v["accountId"]
+
+
+def jira_time(s, what: str) -> dt.datetime:
+    for f in ("%Y-%m-%dT%H:%M:%S.%f%z", "%Y-%m-%dT%H:%M:%S%z"):
+        try:
+            return dt.datetime.strptime(s, f)
+        except (TypeError, ValueError):
+            pass
+    raise TicketShape(f"{what} {s!r} is not a Jira time")
+
+
+def ticket_pages(paths: list[str]) -> tuple[list, bool]:
+    """Every page file's issues, in order, and whether the last one ends the result.
+    Paged by startAt, each page must start where the one before stopped."""
+    issues, last = [], False
+    for i, p in enumerate(paths):
+        if last:
+            raise TicketShape(f"{paths[i - 1]} says it is the last page, but more pages follow it")
+        try:
+            d = json.loads(Path(p).read_text())
+        except (OSError, ValueError, RecursionError) as e:
+            raise TicketShape(f"{p}: not a JSON result ({e})")
+        if not isinstance(d, dict) or not isinstance(d.get("issues"), list):
+            raise TicketShape(f"{p}: no `issues` list; Write the ticket tool's result as it returned it")
+        if isinstance(d.get("isLast"), bool):
+            last = d["isLast"]
+        elif all(type(d.get(k)) is int for k in ("startAt", "total")):
+            if d["startAt"] != len(issues):
+                raise TicketShape(f"{p}: starts at {d['startAt']}, where the pages before end at {len(issues)}")
+            last = d["startAt"] + len(d["issues"]) >= d["total"]
+        else:
+            raise TicketShape(f"{p}: no isLast, or startAt and total, so nothing shows the pages are complete")
+        issues += d["issues"]
+    return issues, last
+
+
+def ticket_view(issue) -> dict:
+    """What the step reads of one issue, or TicketShape naming what is missing."""
+    if not isinstance(issue, dict) or not isinstance(issue.get("key"), str) or not TICKET_KEY.fullmatch(issue["key"]):
+        raise TicketShape("an issue with no key such as PROJ-12")
+    key, f = issue["key"], issue.get("fields")
+    if not isinstance(f, dict):
+        raise TicketShape(f"{key}: no fields")
+    missing = [k for k in TICKET_FIELDS.split(",") if k not in f]
+    if missing:
+        raise TicketShape(f"{key}: no {', '.join(missing)} field; the query asks for {TICKET_FIELDS}")
+    names: dict[str, str] = {}
+
+    def who(v, what, empty_ok=False) -> str:
+        acct = _account(v, what, empty_ok)
+        if acct and isinstance(v.get("displayName"), str):
+            names[acct] = v["displayName"]
+        return acct
+    status = f["status"].get("name") if isinstance(f["status"], dict) else None
+    c = f["comment"]
+    if not isinstance(status, str) or not isinstance(c, dict) or not isinstance(c.get("comments"), list):
+        raise TicketShape(f"{key}: status or comment is not the shape Jira returns")
+    comments = []
+    for x in c["comments"]:
+        if not isinstance(x, dict) or not isinstance(x.get("id"), str) or not x["id"].isdigit():
+            raise TicketShape(f"{key}: a comment with no numeric id")
+        comments.append({"id": int(x["id"]), "by": who(x.get("author"), f"{key} comment {x['id']}'s author", True)})
+    total = c.get("total", len(comments))
+    if type(total) is not int:
+        raise TicketShape(f"{key}: comment total is not a number")
+    history = None
+    if "changelog" in issue:
+        ch = issue["changelog"]
+        if not isinstance(ch, dict) or not isinstance(ch.get("histories"), list):
+            raise TicketShape(f"{key}: a changelog with no histories")
+        history = []
+        for h in ch["histories"]:
+            items = h.get("items") if isinstance(h, dict) else None
+            if not isinstance(items, list) or not all(isinstance(it, dict) for it in items):
+                raise TicketShape(f"{key}: a changelog entry with no items")
+            history.append({"at": jira_time(h.get("created"), f"{key} changelog time"),
+                            "by": who(h.get("author"), f"{key} changelog author", True),
+                            "items": [(it.get("field"), it.get("to")) for it in items]})
+    m = re.match(r"https?://[^/\s]+", issue["self"]) if isinstance(issue.get("self"), str) else None
+    return {"key": key, "link": f"{m.group(0)}/browse/{key}" if m else key,
+            "assignee": who(f["assignee"], f"{key}'s assignee"),
+            "reporter": who(f["reporter"], f"{key}'s reporter", True),
+            "status": status, "updated": jira_time(f["updated"], f"{key} updated"),
+            "comments": comments, "comment_total": total, "history": history, "names": names}
+
+
+def ticket_events(v: dict, seen: dict | None, me: str) -> list[str]:
+    """What changed on ticket `v` since the snapshot `seen`, by someone other than `me`."""
+    def name(acct):
+        return v["names"].get(acct, "someone") if acct else "someone"
+    since = parse_time(seen.get("updated")) if seen else None
+    hist = [h for h in v["history"] or [] if since is None or h["at"] > since]
+    to_me = [h["by"] for h in hist for fld, to in h["items"] if fld == "assignee" and to == me]
+    ev = []
+    if seen is None or to_me:
+        by = to_me[-1] if to_me else ""
+        ev.append(("assigned to you" if seen is None else "assigned to you again")
+                  + (f" by {name(by)}" if by and by != me else ""))
+        if seen is None:
+            return ev
+    last = seen.get("last_comment", 0)
+    new = [c for c in v["comments"] if c["id"] > last]
+    theirs = [c for c in new if c["by"] != me]
+    if theirs:
+        ev.append(f"{len(theirs)} comment{'s' if len(theirs) > 1 else ''} by "
+                  + ", ".join(sorted({name(c["by"]) for c in theirs})))
+    elif not new and v["comment_total"] > seen.get("comments", 0):
+        ev.append("a comment the result left out: read the ticket")
+    if v["status"] != seen.get("status"):
+        by = [h["by"] for h in hist for fld, _ in h["items"] if fld == "status"]
+        if not by or by[-1] != me:
+            ev.append(f"status {seen.get('status')} to {v['status']} by "
+                      + (name(by[-1]) if by else "someone the result does not name"))
+    return ev
+
+
+def ticket_mark(cfg: dict, state: dict) -> str:
+    """The JQL date the next poll reads back to: the last complete poll, a day early,
+    since JQL reads a date in the Jira profile's zone, which this machine cannot see."""
+    polled = parse_time(state.get("polled"))
+    return f"{(polled.astimezone(zone(cfg)) - dt.timedelta(days=1)).date()}" if polled else ""
+
+
+def tickets_cmd(cfg: dict, argv: list[str]) -> int:
+    path = state_dir(cfg) / "tickets.json"
+    try:
+        state = ticket_state(cfg)
+    except (OSError, ValueError, RecursionError) as e:
+        print(f"tickets: {path} is unreadable ({e}). Move it aside: the next commit then records every "
+              "ticket as seen, and routes none")
+        return 2
+    if argv == ["query"]:
+        mark = ticket_mark(cfg, state)
+        print(f"jql: {TICKET_JQL}" + (f' AND updated >= "{mark}"' if mark else "") + " ORDER BY updated ASC")
+        print(f"fields: {TICKET_FIELDS}  expand: changelog")
+        print("then: Write each page the ticket tool returns, as it returned it, to a file of its own, and run "
+              "hub.py tickets FILE [FILE ...] with every page in order")
+        return 0
+    commit = argv[:1] == ["--commit"]
+    files = argv[1:] if commit else argv
+    if not files or any(a.startswith("-") for a in files):
+        print("usage: hub.py tickets query | hub.py tickets [--commit] FILE [FILE ...]")
+        return 2
+    try:
+        issues, complete = ticket_pages(files)
+        views = {v["key"]: v for v in map(ticket_view, issues)}
+        accounts = {v["assignee"] for v in views.values()}
+        if len(accounts) > 1 or (state.get("me") and accounts - {state["me"]}):
+            raise TicketShape("the result holds tickets assigned to someone else, so the query was not "
+                              "`assignee = currentUser()`")
+    except TicketShape as e:
+        print(f"tickets: {e}. Nothing routed or recorded: say tickets are unknown this scan")
+        return 2
+    if not complete:
+        print("TRUNCATED: the pages stop short of the end. Read the next page and pass every page in order; "
+              "nothing recorded")
+        return 1
+    me = state.get("me") or next(iter(accounts), "")
+    first = "polled" not in state
+    seen, owners = state.get("tickets") or {}, state.get("owners") or {}
+    kept = [v for v in views.values() if v["reporter"] != me]
+    lines, needs = [], []
+    for v in sorted(kept, key=lambda v: v["updated"]):
+        ev = [] if first else ticket_events(v, seen.get(v["key"]), me)
+        if not ev:
+            continue
+        owner = (owners.get(v["key"]) or {}).get("peer")
+        lines.append(("ROUTE " + owner if owner else "NEEDS-YOU") + f" {v['key']} {v['link']}: {'; '.join(ev)}")
+        if not owner:
+            needs.append((v, "; ".join(ev)))
+    for line in lines:
+        print(line)
+    if commit:
+        for v in kept:
+            old = seen.get(v["key"]) or {}
+            seen[v["key"]] = {"status": v["status"], "comments": v["comment_total"],
+                              "last_comment": max([old.get("last_comment", 0)] + [c["id"] for c in v["comments"]]),
+                              "updated": v["updated"].isoformat()}
+        write_whole(path, json.dumps({**state, "me": me, "polled": now().isoformat(), "tickets": seen,
+                                      "owners": owners}, indent=1) + "\n")
+        for v, ev in needs:
+            log_event(cfg, "asked", "a ticket assigned to you that no session owns", ref=v["link"], needs_user=True,
+                      detail=f"{ev}; name its session with hub.py owner {v['key']} SESSION")
+    if first:
+        print(f"tickets: first run, {len(kept)} read" + (" and recorded as seen; nothing routed" if commit else
+              f"; --commit records them as seen and routes nothing\nthen: hub.py tickets --commit {' '.join(files)}"))
+        return 0
+    print(f"tickets: {len(kept)} read ({len(views) - len(kept)} filed by you, skipped); {len(lines)} with news: "
+          f"{len(lines) - len(needs)} to route, {len(needs)} for you" + (
+              "; recorded" if commit else f"\nthen: route them, then hub.py tickets --commit {' '.join(files)}"))
+    return 0
+
+
+def own_ticket(cfg: dict, key: str, peer: str) -> None:
+    """`peer` owns ticket `key`: its news routes there, until another owner replaces it."""
+    state = ticket_state(cfg)
+    state.setdefault("owners", {})[key] = {"peer": peer, "at": now().isoformat()}
+    write_whole(state_dir(cfg) / "tickets.json", json.dumps(state, indent=1) + "\n")
 
 
 def append_log(cfg: dict | None, line: str) -> Path:
@@ -1667,8 +1905,9 @@ def main(argv=None, gh: Gh | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     if (argv[:1] not in (["init"], ["config"], ["log"], ["panel"], ["queries"], ["routed"], ["feedback"],
                          ["cron"], ["window"], ["trigger"], ["launch"], ["park"], ["unpark"], ["relooked"], ["owner"],
-                         ["returned"])
-            or (argv[0] in ("log", "routed", "feedback", "unpark", "relooked", "returned") and len(argv) < 2)):
+                         ["returned"], ["tickets"])
+            or (argv[0] in ("log", "routed", "feedback", "unpark", "relooked", "returned", "tickets")
+                and len(argv) < 2)):
         print(__doc__.split("run directly:", 1)[1].rstrip())
         return 2
     # `hub.py feedback --help` once wrote "--help" into feedback.md: these take text, no flags.
@@ -1752,6 +1991,20 @@ def main(argv=None, gh: Gh | None = None) -> int:
             print(f"owner: {owner['peer']} drafted the hub's last message in this thread "
                   f"({_when(cfg, parse_time(owner['at']))}), so its replies route there")
         return 0 if lines or owner else 1
+    if argv[0] == "owner" and len(argv) == 3:
+        if not TICKET_KEY.fullmatch(argv[1]) or not argv[2].strip():
+            print("usage: hub.py owner KEY PEER: a ticket key such as PROJ-12, and the session that owns it, "
+                  "as ListAgents names it")
+            return 2
+        try:
+            own_ticket(cfg, argv[1], argv[2])
+        except (OSError, ValueError, RecursionError) as e:
+            print(f"owner: {state_dir(cfg) / 'tickets.json'} is unreadable ({e}); nothing recorded")
+            return 2
+        print(f"owner: {argv[2]} owns {argv[1]}: what `hub.py tickets` finds on it routes there")
+        return 0
+    if argv[0] == "tickets":
+        return tickets_cmd(cfg, argv[1:])
     if argv[0] == "owner":
         if len(argv) != 4 or not re.fullmatch(r"\d{10}\.\d{6}", argv[2]) or not all(a.strip() for a in argv[1:]):
             print("usage: hub.py owner CHANNEL TS PEER: the channel id, the thread's ts (1234567890.123456), and the "
