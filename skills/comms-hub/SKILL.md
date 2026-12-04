@@ -308,7 +308,8 @@ whole context.
      sent>` before each page fetched by a page token. Each `ROUTE <session>`
      line goes to that session in step 3, as a ticket item. Each
      `NEEDS-YOU` line is a ticket no session owns: report it, and when the
-     user names one, `PY B/hub.py owner <KEY> <session>`. After routing,
+     user names one, `PY B/hub.py owner <KEY> <session>`. After step 3
+     has routed them,
      `PY B/hub.py tickets --commit <the same pages>`, which records them as
      seen and logs each NEEDS-YOU under Needs you; pass `--hold <KEY>` after
      `--commit` for each ticket step 3 held for an offline owner, so the

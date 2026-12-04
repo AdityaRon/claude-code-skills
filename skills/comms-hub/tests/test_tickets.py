@@ -6,8 +6,14 @@ Mutations (run.py --mutate applies each and expects this file to fail):
   my-comment-news: hub.py: `theirs = [c for c in new if c["by"] != me]` => `theirs = new`
   my-status-news: hub.py: `if not by or by[-1] != me:` => `if True:`
   routes-by-prefix: hub.py: `owner = (owners.get(v["key"]) or {}).get("peer")` => `owner = (owners.get(v["key"]) or {"peer": "prefix-session"}).get("peer")`
-  truncated-commits: hub.py: `if not complete or twice:` => `if twice:`
-  twice-ignored: hub.py: `if not complete or twice:` => `if not complete:`
+  truncated-commits: hub.py: `if not complete or moved:` => `if moved:`
+  twice-ignored: hub.py: `if not complete or moved:` => `if not complete:`
+  total-change-ignored: hub.py: `if i and d["total"] != total:` => `if False:`
+  styles-mixed-ok: hub.py: `if style and kind != style:` => `if False:`
+  start-page-token-ok: hub.py: `            if token is not None:
+                raise` => `            if False:
+                raise`
+  first-run-hold-ok: hub.py: `if holds and "polled" not in state:` => `if False:`
   page-gap-ok: hub.py: `if d["startAt"] != len(issues):` => `if False:`
   token-unchecked: hub.py: `if i and token != given:` => `if False:`
   last-then-more-ok: hub.py: `        if last:
@@ -198,6 +204,21 @@ class Tickets(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn("APP-1 is on two pages", lines[0])
         self.assertNotIn("APP-2", (self.env.state / "tickets.json").read_text())
+        # A ticket that leaves the result mid-read shifts the rest up one: the total shows it.
+        one = self.page(issue("APP-1"), issue("APP-2"), startAt=0, maxResults=2, total=4)
+        two = self.page(issue("APP-4"), startAt=2, maxResults=2, total=3)
+        rc, lines = self.hub("tickets", "--commit", one, two)
+        self.assertEqual(rc, 1)
+        self.assertIn("went from 4 to 3 tickets", lines[0])
+        # One query pages one way; --next belongs to token pages only.
+        start = self.page(issue("APP-1"), startAt=0, maxResults=1, total=2)
+        token = self.page(issue("APP-2"), isLast=True)
+        self.assertEqual(self.hub("tickets", start, token)[0], 2)
+        start2 = self.page(issue("APP-2"), startAt=1, maxResults=1, total=2)
+        self.assertEqual(self.hub("tickets", start, start2)[0], 0)
+        self.assertEqual(self.hub("tickets", start, "--next", "x", start2)[0], 2)
+        self.assertEqual(self.hub("tickets", self.page(issue("APP-1"), isLast=False, nextPageToken="t1"),
+                                  "--next", "t1", self.page(issue("APP-2"), startAt=1, maxResults=1, total=2))[0], 2)
 
     def test_a_held_ticket_shows_again_next_scan(self):
         # Step 3 holds an offline owner's items; recorded as seen, the ticket's news would be gone.
@@ -217,6 +238,11 @@ class Tickets(unittest.TestCase):
                                                           "0 to route, 0 for you")
         self.assertEqual(self.hub("tickets", "--commit", "--hold", "APP-9", news)[0], 2)
         self.assertEqual(self.hub("tickets", "--hold", "APP-1", news)[0], 2)
+        (self.env.state / "tickets.json").unlink()
+        rc, lines = self.hub("tickets", "--commit", "--hold", "APP-1", news)
+        self.assertEqual(rc, 2)
+        self.assertIn("first run", lines[0])
+        self.assertFalse((self.env.state / "tickets.json").exists())
 
     def test_a_result_it_cannot_read_records_nothing(self):
         self.seed(issue("APP-1"))

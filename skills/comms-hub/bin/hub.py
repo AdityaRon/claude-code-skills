@@ -748,11 +748,13 @@ def jira_time(s, what: str) -> dt.datetime:
 
 
 def ticket_pages(pages: list[tuple[str | None, str]]) -> tuple[list, bool, str]:
-    """Every page's issues, in order; whether the last page ends the result; and a key
-    two pages both hold, if any. A page is (the token it was fetched with, its file).
-    Paged by startAt, each page starts where the one before stopped; paged by token,
-    each later page was fetched with the token the page before gave."""
-    issues, last, given, keys, twice = [], False, None, set(), ""
+    """Every page's issues, in order; whether the last page ends the result; and, if the
+    result moved while it was paged, how. A page is (the token it was fetched with, its
+    file). Paged by startAt, each page starts where the one before stopped; paged by
+    token, each later page was fetched with the token the page before gave. A ticket
+    that leaves a token-paged result mid-read shifts the rest up unseen: one page (the
+    query asks for 100) cannot, and the poll mark's day of overlap reads it again."""
+    issues, last, given, keys, moved, style, total = [], False, None, set(), "", "", None
     for i, (token, p) in enumerate(pages):
         if last:
             raise TicketShape(f"{pages[i - 1][1]} says it is the last page, but more pages follow it")
@@ -763,6 +765,7 @@ def ticket_pages(pages: list[tuple[str | None, str]]) -> tuple[list, bool, str]:
         if not isinstance(d, dict) or not isinstance(d.get("issues"), list):
             raise TicketShape(f"{p}: no `issues` list; Write the ticket tool's result as it returned it")
         if isinstance(d.get("isLast"), bool):
+            kind = "token"
             if i and token != given:
                 raise TicketShape(f"{p} was fetched with " + (f"token {token!r}" if token else "no --next TOKEN")
                                   + f", but the page before gives {given!r}: pass --next <the token sent> "
@@ -771,16 +774,28 @@ def ticket_pages(pages: list[tuple[str | None, str]]) -> tuple[list, bool, str]:
             if not last and not (isinstance(given, str) and given):
                 raise TicketShape(f"{p}: not the last page, and no nextPageToken to fetch the next with")
         elif all(type(d.get(k)) is int for k in ("startAt", "total")):
+            kind = "startAt"
+            if token is not None:
+                raise TicketShape(f"{p}: --next is for a page fetched by token, and this one is paged by startAt")
             if d["startAt"] != len(issues):
                 raise TicketShape(f"{p}: starts at {d['startAt']}, where the pages before end at {len(issues)}")
-            last = d["startAt"] + len(d["issues"]) >= d["total"]
+            if i and d["total"] != total:
+                moved = moved or (f"the result went from {total} to {d['total']} tickets while it was paged, so "
+                                  "one may have been skipped")
+            last, total = d["startAt"] + len(d["issues"]) >= d["total"], d["total"]
         else:
             raise TicketShape(f"{p}: no isLast, or startAt and total, so nothing shows the pages are complete")
+        if style and kind != style:
+            raise TicketShape(f"{p} is paged by {kind}, and the pages before it by {style}")
+        style = kind
         page_keys = {x.get("key") for x in d["issues"] if isinstance(x, dict) and isinstance(x.get("key"), str)}
-        twice = twice or next(iter(sorted(page_keys & keys)), "")
+        both = sorted(page_keys & keys)
+        if both and not moved:
+            moved = (f"{both[0]} is on two pages: a ticket changed while they were read, so another may have "
+                     "been skipped")
         keys |= page_keys
         issues += d["issues"]
-    return issues, last, twice
+    return issues, last, moved
 
 
 def ticket_view(issue) -> dict:
@@ -906,7 +921,7 @@ def tickets_cmd(cfg: dict, argv: list[str]) -> int:
         return 2
     again = " ".join(("--next " + t + " " if t else "") + p for t, p in pages)
     try:
-        issues, complete, twice = ticket_pages(pages)
+        issues, complete, moved = ticket_pages(pages)
         views = {v["key"]: v for v in map(ticket_view, issues)}
         accounts = {v["assignee"] for v in views.values()}
         if len(accounts) > 1 or (state.get("me") and accounts - {state["me"]}):
@@ -914,12 +929,13 @@ def tickets_cmd(cfg: dict, argv: list[str]) -> int:
                               "`assignee = currentUser()`")
         if set(holds) - set(views):
             raise TicketShape(f"--hold {', '.join(sorted(set(holds) - set(views)))}: not in this result")
+        if holds and "polled" not in state:
+            raise TicketShape("--hold on a first run, which routes nothing to hold")
     except TicketShape as e:
         print(f"tickets: {e}. Nothing routed or recorded: say tickets are unknown this scan")
         return 2
-    if not complete or twice:
-        print("TRUNCATED: " + (f"{twice} is on two pages: a ticket changed while they were read, so another may "
-                               "have been skipped. Read every page again" if twice else
+    if not complete or moved:
+        print("TRUNCATED: " + (moved + ". Read every page again" if moved else
                                "the pages stop short of the end. Read the next page and pass every page in order")
               + "; nothing recorded")
         return 1
