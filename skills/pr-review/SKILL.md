@@ -45,7 +45,20 @@ description: How to write, return or delegate a PR review, answer review comment
   Path out of view: a `[question]` naming what you could not see.
 - A test the PR adds as proof of a fix: run it against the base if you have
   a checkout, else ask for the red run. Also an ask: a test that asserts
-  only that a mock was called, and a test deleted while its code stays.
+  only that a mock was called; one deleted while its code stays; one still
+  green with the line it covers deleted; one whose expected value the code
+  under test computes; one asserting a substring or prefix that still
+  passes with a clause appended; one whose input is the same under both
+  variants.
+- For each check, limit, parser or cast the diff adds: try the ends of its
+  type and past them (overflow, null, another type), and say what a failure
+  loses beyond that field. Read from source, never from a sibling, the
+  type, unit and zone of what it touches. A guard matches exactly what its
+  runtime matches, case and spelling included. Cheap rejections run before
+  costly work.
+- A mechanism that admits several kinds of consumer (an opt-in, a rule, a
+  template) is checked on the artifact it generates, through the real entry
+  point, for each kind and mode, not only the one shipped.
 - For a changed signature, shared type, config key or env var, grep its other
   users in this repo before posting; say if consumers live where you did not
   search. A caller the diff does not touch is where the change breaks.
@@ -80,10 +93,19 @@ description: How to write, return or delegate a PR review, answer review comment
   give no verdict. Return the head sha, what you read and did not, and each
   finding numbered, with `file`:line, its trigger, and `[blocking]` or not
   as "Writing a review" rates it.
+  Re-derive at that head each number, each "none", "all" or "only", and
+  each parity claim in the PR body, with the command; one you could not
+  goes under what you did not read. A count names its filter ("0 with
+  differing props", not "0 found"); a parity claim names the flag or mode
+  it held under. For each branch or mapping a test is said to cover,
+  delete it and run the nearest test file.
 - A delegated reviewer does not delegate.
 - Delegating: say who the review is for (approver or author) and give the
-  base..head range and the PR's stated purpose, not session history or your
-  conclusion. For the author, ask for numbered findings, each marked
+  base..head range and the PR's stated purpose, not session history, your
+  conclusion, or what you suspect: a brief that says where to look narrows
+  the review to what you already imagined. Tell the reviewer to load this
+  skill; a suspicion goes to the same reviewer after its findings return.
+  For the author, ask for numbered findings, each marked
   blocking or not; blocking includes a path where the change's own claim
   fails or an answer is silently wrong, even when no input triggers it
   today.
@@ -109,15 +131,24 @@ description: How to write, return or delegate a PR review, answer review comment
   it, and say so in the handoff, when the diff changes only docs or
   comments (a prompt or instruction file is code), generated files, a
   version pin, or tests with none deleted; or when a fresh-context review
-  (delegated, `/code-review`, a second agent) already read this head. If
-  one read an earlier head, delegate only the commits since.
+  (delegated, `/code-review`, a second agent) already read this head.
 - Answer every finding before asking anyone: change the code, with a test
   that fails without the change when behaviour changes; or disprove it,
-  citing `file`:line, in the handoff only; or accept it in one PR-body
-  line saying why, or, for a nit, in the handoff alone. A comment or doc
+  citing `file`:line, in the handoff only; or, having tried to close it,
+  accept it in one PR-body line saying why it cannot be closed, or, for a
+  nit, in the handoff alone. A comment or doc
   edit alone does not answer a behaviour finding. What you could not
   check, and any question, goes in the handoff, not the PR body. The
   handoff lists every finding by number with its answer.
+  A trade-off the body lists on its own is held to the same. The body
+  states only what you ran at this head: a reviewer's "matches" or
+  "passes" is a lead to re-run, and a generated or baseline file is
+  regenerated, not edited.
+- Mark ready, or re-request, only at a head a fresh-context review read,
+  with required checks green or each red one explained in the handoff: run
+  `bash ~/.claude/skills/pr-review/bin/ready-check.sh <PR> --reviewed-sha <sha>`.
+  A commit after the review, a fix for one of its findings included, gets
+  a delegated review of the commits since.
 - Then reread the diff yourself for: a guarantee the change states (prompt,
   docstring, comment, PR body) that some branch breaks; a round trip that
   can lose values; prose and code that disagree; an input the change makes
