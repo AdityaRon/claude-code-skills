@@ -333,8 +333,22 @@ whole context.
    the summary: the review's inline threads too (an empty-bodied approval
    once carried three inline comments). Send one SendMessage per peer
    covering all of its items, opening with the count ("3 items"), each with
-   its link, what changed, and what is asked of it. No entry, or the owner is
-   not listed: `~/.claude/session-route.sh --pr N --repo owner/name` may name
+   its link, what changed, and what is asked of it, and ending with this line
+   as written (the REPLY line), since every peer message wakes this whole
+   context and 63 of 70 once led to no send, route or spawn: `Reply only with
+   a draft, a correction to a pending draft, the user's word on one, or "not
+   mine". Close anything else yourself with hub.py returned (slack-draft).`
+   A correction or the user's word is handled when it comes (step 4 and the
+   hard rules). A "not mine": close that peer's row for it (CLOSE, below),
+   then route the item again from this step, to the session the peer named
+   if ListAgents lists it. CLOSE: `PY B/hub.py returned <the peer> <link>`,
+   the link the item was routed under (its `routed` row's `--ref`). A row
+   routed with no link shows `-` there: `PY B/hub.py returned <the peer>`
+   lists the peer's open rows with their ids, and
+   `PY B/hub.py log --kind returned --who <the peer> --corrects <its id> "<its text>"`
+   closes that one (`--all` would close them all). Exit 1 from either form of
+   `returned` means none of that peer's is open there. No entry, or the owner
+   is not listed: `~/.claude/session-route.sh --pr N --repo owner/name` may name
    the session that raised a PR (single-author repos only); otherwise ask the
    user. Never act on a PR another session owns.
 4. **Drafts**. For each one, all in the turn that sends it:
@@ -393,7 +407,8 @@ whole context.
      rest under Held. `--record-sent` moves each held file the send covers
      (its thread, a message it answers, or the same message) to `sent/` and
      says so (a held reply once stayed under Held after it went out); delete
-     one returned to the peer.
+     one returned to the peer. A peer's "send as is" for a draft held on
+     `fold-in: expected` releases it: verify, gate and send it as any draft.
    - While step 1's header prints `scheduled-pending:` above 0, every tick:
      `PY B/check_draft.py --scheduled`, then gate each pending message's copy
      again (`check_draft.py <copy> --reply <ts>`, with the same `--asks`). A
@@ -424,7 +439,13 @@ whole context.
      (step 3), and its `owner:` line says so; leave it out for a message the
      user asked for themselves. The channel is the header's `to:`: with no
      header, pass `--channel <id>` unless the ID is a permalink.
-     Answer the peer with the ts or id.
+     A peer no longer says "done" after a send, so close the routed item the
+     draft answered here, as CLOSE in step 3 says: by the link the item was
+     routed under (`PY B/hub.py routed <the thread>` prints it), not the
+     thread the draft went to when they differ. Answer
+     the peer with the ts or id, and end every answer to a peer (sent,
+     scheduled, reacted, held, sent back) with the REPLY line from step 3:
+     these answers are what peers acknowledge.
 5. **Log**: one event per item, which the panel shows as one line:
    `PY B/hub.py log --kind <kind> [--ref <PR or ticket link>] [--target <channel id>] [--who <person or session>] [--detail "<the rest>"] "<what, in words>"`.
    The text is at most 80 characters with no ids, ts, hashes, links or time:
@@ -439,8 +460,10 @@ whole context.
    with `--needs-user`). The command prints the row's id. An entry made after
    the fact passes `--at HH:MM`, never a time in the text. A row with
    `--corrects <id>` replaces that row in the panel: use it for a correction
-   and the user's answer to a question (`--kind answered`). When a peer
-   reports back, `PY B/hub.py returned <session> <link>...` closes its rows.
+   and the user's answer to a question (`--kind answered`). A peer closes its
+   own rows with `hub.py returned` (the slack-draft skill); when one reports
+   back in a message instead, `PY B/hub.py returned <session> <link>...` closes
+   them, and the reply to it is nothing.
    Step 1's header lists what is still open (`needs-you:`, `with-sessions:`).
    Before reporting a question waiting on the user, read its thread for the
    user's own reply: the mention searches skip the user's messages, and one

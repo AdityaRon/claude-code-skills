@@ -49,7 +49,10 @@ for d in "$ROOT"/skills/*/; do
   if [[ -z "$row" ]]; then fail "$n has no table row linking its SKILL.md" ""; continue; fi
   pass "$n has a table row"
   needs=$(cell "$row" 5)
-  uses=$(grep -E '^uses *= *\[' "$d/forge.toml" 2>/dev/null | grep -vE '\[ *\]' || true)
+  # A script under ~/.claude/skills/ is another skill's, which this repo installs;
+  # only one the harness installs makes a skill need it.
+  uses=$(awk '{ sub(/#.*/, "") } /^uses *= *\[/ { f = 1 } f { print } f && /\]/ { exit }' "$d/forge.toml" 2>/dev/null \
+    | grep -oE "\"[^\"]*\"|'[^']*'" | tr -d "\"'" | grep -v '^~/\.claude/skills/' || true)
   if [[ -n "$uses" ]]; then want=harness; else want="-"; fi
   [[ "$needs" == "$want" ]] && pass "$n Needs is '$want'" || fail "$n Needs is '$needs', its forge.toml uses say '$want'" ""
 done

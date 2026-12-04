@@ -32,3 +32,33 @@ thread (a CI run, an answer you are waiting on). The comms session replies with
 the sent ts, the scheduled id, the reaction, or why it held the draft. Once it
 sends, you own that thread's replies for two weeks: the comms session routes
 each one back to you.
+
+## What else goes to the comms session
+
+Each message you send it wakes the comms session's whole context: on one
+machine, 63 of 70 peer messages in a day led to no send, route or spawn, and
+cost about a quarter of its reads. Send it only:
+
+- a draft, as above;
+- a correction to a draft it holds or scheduled: a claim that moved, a reply
+  in the thread since, a new draft in its place, "send as is" for one held on
+  `fold-in: expected` when nothing more is coming, or "drop it";
+- the user's word on a draft it holds, in the user's own words: an approval,
+  or that they want to see it first (the comms session puts that to the user,
+  since only the user's own words to it hold a send);
+- `not mine` with the item's link, when it routed you something another
+  session owns;
+- an answer to a question it asked you.
+
+Never an acknowledgement, "noted", "done", "thanks" or "nothing to send". When
+an item it routed to you is done, or needs no Slack message, close it yourself:
+`PY ~/.claude/skills/comms-hub/bin/hub.py returned <your session> <link>`, with
+`PY` the interpreter `bash ~/.claude/skills/comms-hub/bin/python.sh` prints,
+your session's name as ListAgents lists it, and the link the comms session's
+message gave the item. That closes its row on the comms panel without waking
+the session. Exit 1 means nothing of yours is open on that link (the comms
+session closes an item when it sends your draft for it): send nothing. Other
+status goes in your own handoff, or, when the user should see it on the panel,
+`PY ~/.claude/skills/comms-hub/bin/hub.py log --kind note --who <your session> "<what>"`:
+the text at most 80 characters, with no link, id, hash or leading time (the
+link goes in `--ref`).

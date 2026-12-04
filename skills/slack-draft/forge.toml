@@ -1,0 +1,4 @@
+# skill_lint reads this manifest. The scripts SKILL.md runs that install.sh
+# puts in ~/.claude; C10 fails one SKILL.md names and this does not list. A peer
+# closes the comms session's rows itself with the comms-hub skill's hub.py.
+uses = ["~/.claude/skills/comms-hub/bin/hub.py", "~/.claude/skills/comms-hub/bin/python.sh"]
