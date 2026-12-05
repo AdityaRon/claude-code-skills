@@ -30,6 +30,25 @@ Mutations (run.py --mutate applies each and expects this file to fail):
   missing-field-ok: hub.py: `    if missing:
         raise TicketShape(f"{key}: no` => `    if False:
         raise TicketShape(f"{key}: no`
+  data-not-unwrapped: hub.py: `if isinstance(d, dict) and "issues" not in d and isinstance(d.get("data"), dict):` => `if False:`
+  compact-view-unnamed: hub.py: `has no accountId: ask the ticket tool for its full view (view: full), "` => `has no accountId, "`
+  query-view-unnamed: hub.py: `maxResults: 100  view: full, if the tool takes a "` => `maxResults: 100, if the tool takes a "`
+  first-scan-unbounded: hub.py: `if mark else " AND statusCategory != Done")` => `if mark else "")`
+  unseen-assigned-anyway: hub.py: `if theirs_to_me or (since is not None and v["created"] > since):` => `if True:`
+  created-not-evidence: hub.py: `if theirs_to_me or (since is not None and v["created"] > since):` => `if theirs_to_me:`
+  self-assign-evidence: hub.py: `theirs_to_me = [b for b in to_me if b != me]` => `theirs_to_me = to_me`
+  unseen-comments-undated-ok: hub.py: `if c["at"] is not None and since is not None and c["at"] > since]` => `if True]`
+  unseen-status-silent: hub.py: `    elif seen is None and by and by[-1] != me:` => `    elif False:`
+  cut-not-a-floor: hub.py: `{' or more' if cut else ''}` => `{''}`
+  cut-ignores-warning: hub.py: `> len(v["comments"]) or v["warned"])` => `> len(v["comments"]) or False)`
+  warning-twice: hub.py: `if d.get("warning") and d["warning"] not in page_warns else []` => `if d.get("warning") else []`
+  cut-mine-silent: hub.py: `    elif cut or (seen is not None and not new` => `    elif (seen is not None and not new`
+  warning-beside-data-dropped: hub.py: `page_warns = [d["warning"]] if d.get("warning") else []
+            d = {` => `page_warns = []
+            d = {`
+  paging-beside-data-dropped: hub.py: `d = {**{k: x for k, x in d.items() if k not in ("data", "warning")}, **d["data"]}` => `d = d["data"]`
+  cut-when-some-old: hub.py: `cut = bool(new) and len(new) == len(v["comments"]) and` => `cut = bool(new) and`
+  warning-dropped: hub.py: `print(f"WARNING {p}: the ticket tool says` => `(f"WARNING {p}: the ticket tool says`
 """
 import contextlib
 import io
@@ -51,13 +70,17 @@ def person(acct):
     return {"accountId": acct, "displayName": NAMES[acct]} if acct else None
 
 
-def issue(key, status="To Do", reporter=ANA, comments=(), updated="2026-12-01T09:00:00.000-0800", history=None):
-    """One issue as Jira's search returns it with fields=assignee,reporter,status,updated,comment."""
+def issue(key, status="To Do", reporter=ANA, comments=(), updated="2026-12-01T09:00:00.000-0800", history=None,
+          created="2026-11-01T09:00:00.000-0800", total=None):
+    """One issue as Jira's search returns it with fields=assignee,reporter,status,updated,created,comment.
+    A comment is (id, author) or (id, author, created)."""
     i = {"key": key, "self": f"{SITE}/rest/api/3/issue/{key.split('-')[1]}0",
          "fields": {"assignee": person(ME), "reporter": person(reporter), "status": {"name": status},
-                    "updated": updated,
-                    "comment": {"comments": [{"id": cid, "author": person(by)} for cid, by in comments],
-                                "total": len(comments), "maxResults": len(comments), "startAt": 0}}}
+                    "updated": updated, "created": created,
+                    "comment": {"comments": [{"id": c[0], "author": person(c[1]), **({"created": c[2]} if len(c) > 2
+                                                                                     else {})} for c in comments],
+                                "total": len(comments) if total is None else total, "maxResults": len(comments),
+                                "startAt": 0}}}
     if history is not None:
         i["changelog"] = {"histories": [{"created": at, "author": person(by),
                                          "items": [{"field": f, "to": to} for f, to in items]}
@@ -103,7 +126,7 @@ class Tickets(unittest.TestCase):
                   history=[("2026-12-03T09:00:00.000-0800", BEN, [("status", "3")])]),
             issue("APP-2", updated=later, history=[("2026-12-03T08:00:00.000-0800", ANA, [("assignee", ME)])]),
             issue("APP-9", reporter=ME, status="Done", updated=later),
-            issue("APP-3", reporter=None, updated=later))
+            issue("APP-3", reporter=None, updated=later, created=later))
         rc, lines = self.hub("tickets", "--commit", news, now="2026-12-03T18:00:00Z")
         self.assertEqual(rc, 0)
         self.assertEqual(lines[:3], [
@@ -125,8 +148,11 @@ class Tickets(unittest.TestCase):
     def test_a_first_run_records_every_ticket_and_routes_none(self):
         # 35 tickets assigned by others would all route at once.
         rc, lines = self.hub("tickets", "query")
-        self.assertEqual(lines[0], f"jql: {hub.TICKET_JQL} ORDER BY updated ASC")
-        f = self.page(issue("APP-1"), issue("APP-2"))
+        # The first scan reads open tickets only: a page of 100 on the work machine held 83 Done.
+        self.assertEqual(lines[0], f"jql: {hub.TICKET_JQL} AND statusCategory != Done ORDER BY updated ASC")
+        # Each carries evidence a later scan would route: a ticket created today, and one Ana assigned.
+        f = self.page(issue("APP-1", created="2026-12-02T09:00:00.000-0800"),
+                      issue("APP-2", history=[("2026-12-02T08:00:00.000-0800", ANA, [("assignee", ME)])]))
         self.assertEqual(self.hub("tickets", f)[1][0], "tickets: first run, 2 read; --commit records them as seen "
                                                        "and routes nothing")
         self.assertFalse((self.env.state / "tickets.json").exists())
@@ -275,6 +301,92 @@ class Tickets(unittest.TestCase):
         self.assertEqual((state["owners"]["APP-1"]["peer"], list(state["tickets"])), ("ops-session", ["APP-1"]))
         self.assertEqual(self.hub("tickets")[0], 2)
         self.assertEqual(self.hub("tickets", "--commit")[0], 2)
+
+    def test_a_ticket_not_in_the_snapshot_is_assigned_only_on_evidence(self):
+        # The first scan read open tickets only, so a later scan meets closed and old ones it never recorded.
+        self.seed(issue("APP-1"))
+        later, old = "2026-12-03T09:00:00.000-0800", "2026-11-20T09:00:00.000-0800"
+        news = self.page(
+            issue("APP-5", status="Done", updated=later),
+            issue("APP-6", status="In Progress", updated=later, comments=[("150", BEN, old), ("200", ANA, later)]),
+            issue("APP-7", status="Done", updated=later, history=[(later, BEN, [("status", "3")])]),
+            issue("APP-8", updated=later, history=[(later, ME, [("assignee", ME)])]),
+            issue("APP-9", updated=later, comments=[("300", ANA)]))
+        rc, lines = self.hub("tickets", "--commit", news, now="2026-12-03T18:00:00Z")
+        self.assertEqual(rc, 0)
+        self.assertEqual(lines, [
+            f"NEEDS-YOU APP-6 {SITE}/browse/APP-6: 1 comment by Ana",
+            f"NEEDS-YOU APP-7 {SITE}/browse/APP-7: status now Done, changed by Ben",
+            "tickets: 5 read (0 filed by you, skipped); 2 with news: 0 to route, 2 for you; recorded"])
+        # APP-5 (no news), APP-8 (assigned by the user) and APP-9 (an undated comment) are recorded silently.
+        state = json.loads((self.env.state / "tickets.json").read_text())
+        self.assertTrue({"APP-5", "APP-8", "APP-9"} <= set(state["tickets"]))
+
+    def test_a_cut_comment_list_counts_as_a_floor(self):
+        self.seed(*(issue(f"APP-{n}", comments=[("100", ANA)]) for n in range(1, 6)))
+        later = "2026-12-03T09:00:00.000-0800"
+        say = ("18 of 100 issues had more comments than shown; the newest are shown")
+
+        def untotalled(i):   # a tool that gives no comment total: only the page's warning says a list is cut
+            del i["fields"]["comment"]["total"]
+            return i
+        warned = self.page(untotalled(issue("APP-1", updated=later, comments=[("102", ANA), ("103", BEN)])),
+                           untotalled(issue("APP-3", updated=later, comments=[("100", ANA), ("101", ANA)])),
+                           untotalled(issue("APP-4", updated=later, comments=[("104", ME)])),
+                           issue("APP-5", updated=later, comments=[("106", BEN)]),
+                           startAt=0, maxResults=50, total=4, warning=say)
+        rc, lines = self.hub("tickets", warned, now="2026-12-03T18:00:00Z")
+        self.assertEqual(lines[:5], [
+            f"NEEDS-YOU APP-1 {SITE}/browse/APP-1: 2 or more comments by Ana, Ben",
+            f"NEEDS-YOU APP-3 {SITE}/browse/APP-3: 1 comment by Ana",
+            # Every comment shown is the user's: the hidden older ones may be someone else's.
+            f"NEEDS-YOU APP-4 {SITE}/browse/APP-4: a comment the result left out: read the ticket",
+            # Its total matches what is shown, but a warned page's total is not trusted.
+            f"NEEDS-YOU APP-5 {SITE}/browse/APP-5: 1 or more comments by Ben",
+            f"WARNING {warned}: the ticket tool says: {say}. A comment count on its tickets is a floor where it says "
+            "so; report this warning with the scan"])
+        # A total above what is shown cuts the list too, with no warning.
+        rc, lines = self.hub("tickets", self.page(issue("APP-2", updated=later, comments=[("105", ANA)], total=5),
+                                                  issue("APP-4", updated=later, comments=[("110", ME)], total=5)),
+                             now="2026-12-03T18:00:00Z")
+        self.assertEqual(lines[:2], [f"NEEDS-YOU APP-2 {SITE}/browse/APP-2: 1 or more comments by Ana",
+                                     f"NEEDS-YOU APP-4 {SITE}/browse/APP-4: a comment the result left out: read the "
+                                     "ticket"])
+
+    def test_a_warning_beside_data_counts(self):
+        later = "2026-12-03T09:00:00.000-0800"
+        self.seed(issue("APP-1", comments=[("100", ANA)]))
+        i = issue("APP-1", updated=later, comments=[("102", ANA)])
+        del i["fields"]["comment"]["total"]
+        for name, inside in (("beside.json", {}), ("both.json", {"warning": "comments cut"})):
+            # Beside `data` alone it counts; given beside and inside, it prints once.
+            p = self.env.dir / name
+            p.write_text(json.dumps({"data": {"issues": [i], **inside}, "isLast": True, "warning": "comments cut"}))
+            rc, lines = self.hub("tickets", str(p), now="2026-12-03T18:00:00Z")
+            self.assertEqual((rc, lines[:3]), (0, [
+                f"NEEDS-YOU APP-1 {SITE}/browse/APP-1: 1 or more comments by Ana",
+                f"WARNING {p}: the ticket tool says: comments cut. A comment count on its tickets is a floor where "
+                "it says so; report this warning with the scan",
+                "tickets: 1 read (0 filed by you, skipped); 1 with news: 0 to route, 1 for you"]))
+
+    def test_a_result_wrapped_in_data_reads_as_its_inside(self):
+        # The v2 ticket MCP returns {"data": {"issues": [...], "nextPageToken", "isLast", "warning"}}.
+        p = self.env.dir / "wrapped.json"
+        p.write_text(json.dumps({"data": {"issues": [issue("APP-1"), issue("APP-2")], "isLast": True}}))
+        self.assertEqual(self.hub("tickets", str(p)), (0, [
+            "tickets: first run, 2 read; --commit records them as seen and routes nothing",
+            f"then: hub.py tickets --commit {p}"]))
+
+    def test_a_compact_view_says_to_ask_for_the_full_one(self):
+        # Its people carry a displayName and no accountId; its reporter is null.
+        compact = issue("APP-1", reporter=None)
+        compact["fields"]["assignee"] = {"displayName": "Me"}
+        rc, lines = self.hub("tickets", "--commit", self.page(compact))
+        self.assertEqual(rc, 2)
+        self.assertIn("APP-1's assignee has no accountId: ask the ticket tool for its full view (view: full)",
+                      lines[0])
+        self.assertFalse((self.env.state / "tickets.json").exists())
+        self.assertIn("view: full", self.hub("tickets", "query")[1][1])
 
 
 if __name__ == "__main__":

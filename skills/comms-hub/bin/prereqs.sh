@@ -91,6 +91,14 @@ else
     if [[ -n "$v" ]]; then ok "$k: $v (recorded by the comms session ${AGE}h ago)"
     else bad "$k" "missing from $REC: the comms session did not find it at step 0"; fi
   done
+  # Optional, but a tickets tool needs the query parameter step 0's probe found:
+  # without one it is a one-issue read (getJiraIssue), or a record from before the probe.
+  TK=$(jq -r '.tickets // empty' "$REC")
+  if [[ -n "$TK" ]]; then
+    TQ=$(jq -r '.tickets_query // empty' "$REC")
+    if [[ -n "$TQ" ]]; then ok "tickets: $TK, its JQL in $TQ (recorded by the comms session ${AGE}h ago)"
+    else bad "tickets: $TK" "no tickets_query recorded: the ticket step needs a JQL search tool, not a one-issue read; rerun step 0, which probes it"; fi
+  fi
   [[ "$AGE" -le 168 ]] || bad "session preflight is ${AGE}h old" "rerun step 0 in the comms session; tools come and go"
   # The trigger the session recorded against the one active_hours make: a
   # mismatch is how a tick ends up firing every 15 minutes all weekend.

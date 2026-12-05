@@ -785,7 +785,7 @@ def thread_owner(cfg: dict, text: str) -> dict | None:
 # ---- tickets others assign to the user ---------------------------------------
 
 TICKET_KEY = re.compile(r"[A-Z][A-Z0-9]+-\d+")
-TICKET_FIELDS = "assignee,reporter,status,updated,comment"
+TICKET_FIELDS = "assignee,reporter,status,updated,created,comment"
 TICKET_JQL = 'assignee = currentUser() AND (reporter != currentUser() OR reporter is EMPTY)'
 
 
@@ -807,7 +807,9 @@ def _account(v, what: str, empty_ok: bool = False) -> str:
     if v is None and empty_ok:
         return ""
     if not isinstance(v, dict) or not isinstance(v.get("accountId"), str) or not v["accountId"]:
-        raise TicketShape(f"{what} has no accountId")
+        # A name alone cannot tell the user from someone else, so there is no fallback to it.
+        raise TicketShape(f"{what} has no accountId: ask the ticket tool for its full view (view: full), "
+                          "which carries account ids; a compact view names people only")
     return v["accountId"]
 
 
@@ -820,14 +822,16 @@ def jira_time(s, what: str) -> dt.datetime:
     raise TicketShape(f"{what} {s!r} is not a Jira time")
 
 
-def ticket_pages(pages: list[tuple[str | None, str]]) -> tuple[list, bool, str]:
-    """Every page's issues, in order; whether the last page ends the result; and, if the
-    result moved while it was paged, how. A page is (the token it was fetched with, its
-    file). Paged by startAt, each page starts where the one before stopped; paged by
-    token, each later page was fetched with the token the page before gave. A ticket
-    that leaves a token-paged result mid-read shifts the rest up unseen: one page (the
-    query asks for 100) cannot, and the poll mark's day of overlap reads it again."""
-    issues, last, given, keys, moved, style, total = [], False, None, set(), "", "", None
+def ticket_pages(pages: list[tuple[str | None, str]]) -> tuple[list, bool, str, list]:
+    """Every page's issues, in order; whether the last page ends the result; if the
+    result moved while it was paged, how; and each page's warning, as (file, text). A
+    page is (the token it was fetched with, its file). Paged by startAt, each page starts
+    where the one before stopped; paged by token, each later page was fetched with the
+    token the page before gave. A ticket that leaves a token-paged result mid-read shifts
+    the rest up unseen: one page (the query asks for 100) cannot, and the poll mark's day
+    of overlap reads it again. An issue on a page with a warning is marked `_warned`:
+    the v2 ticket MCP warns there when it cut an issue's comments to the newest."""
+    issues, last, given, keys, moved, style, total, warnings = [], False, None, set(), "", "", None, []
     for i, (token, p) in enumerate(pages):
         if last:
             raise TicketShape(f"{pages[i - 1][1]} says it is the last page, but more pages follow it")
@@ -835,6 +839,12 @@ def ticket_pages(pages: list[tuple[str | None, str]]) -> tuple[list, bool, str]:
             d = json.loads(Path(p).read_text())
         except (OSError, ValueError, RecursionError) as e:
             raise TicketShape(f"{p}: not a JSON result ({e})")
+        page_warns = []
+        if isinstance(d, dict) and "issues" not in d and isinstance(d.get("data"), dict):
+            # A tool that wraps its result in one `data` object (the v2 ticket MCP). A
+            # warning or paging key beside `data` counts as well as one inside it.
+            page_warns = [d["warning"]] if d.get("warning") else []
+            d = {**{k: x for k, x in d.items() if k not in ("data", "warning")}, **d["data"]}
         if not isinstance(d, dict) or not isinstance(d.get("issues"), list):
             raise TicketShape(f"{p}: no `issues` list; Write the ticket tool's result as it returned it")
         if isinstance(d.get("isLast"), bool):
@@ -867,8 +877,15 @@ def ticket_pages(pages: list[tuple[str | None, str]]) -> tuple[list, bool, str]:
             moved = (f"{both[0]} is on two pages: a ticket changed while they were read, so another may have "
                      "been skipped")
         keys |= page_keys
+        page_warns += [d["warning"]] if d.get("warning") and d["warning"] not in page_warns else []
+        for w in page_warns:
+            warnings.append((p, w if isinstance(w, str) else json.dumps(w)))
+        if page_warns:
+            for x in d["issues"]:
+                if isinstance(x, dict):
+                    x["_warned"] = True
         issues += d["issues"]
-    return issues, last, moved
+    return issues, last, moved, warnings
 
 
 def ticket_view(issue) -> dict:
@@ -896,7 +913,8 @@ def ticket_view(issue) -> dict:
     for x in c["comments"]:
         if not isinstance(x, dict) or not isinstance(x.get("id"), str) or not x["id"].isdigit():
             raise TicketShape(f"{key}: a comment with no numeric id")
-        comments.append({"id": int(x["id"]), "by": who(x.get("author"), f"{key} comment {x['id']}'s author", True)})
+        comments.append({"id": int(x["id"]), "by": who(x.get("author"), f"{key} comment {x['id']}'s author", True),
+                         "at": jira_time(x["created"], f"{key} comment {x['id']} time") if "created" in x else None})
     total = c.get("total", len(comments))
     if type(total) is not int:
         raise TicketShape(f"{key}: comment total is not a number")
@@ -918,36 +936,51 @@ def ticket_view(issue) -> dict:
             "assignee": who(f["assignee"], f"{key}'s assignee"),
             "reporter": who(f["reporter"], f"{key}'s reporter", True),
             "status": status, "updated": jira_time(f["updated"], f"{key} updated"),
+            "created": jira_time(f["created"], f"{key} created"), "warned": issue.get("_warned") is True,
             "comments": comments, "comment_total": total, "history": history, "names": names}
 
 
-def ticket_events(v: dict, seen: dict | None, me: str) -> list[str]:
-    """What changed on ticket `v` since the snapshot `seen`, by someone other than `me`."""
+def ticket_events(v: dict, seen: dict | None, me: str, polled: dt.datetime | None = None) -> list[str]:
+    """What changed on ticket `v` by someone other than `me`: since the snapshot `seen`,
+    or, for a ticket not in it, since the last poll. Not being in the snapshot is not
+    news (the first scan reads open tickets only), so such a ticket is "assigned to you"
+    only on evidence: a changelog assignment to the user by someone else, or a ticket
+    created since. Otherwise it routes a comment or status change of someone else's in
+    that span, or nothing, and is recorded."""
     def name(acct):
         return v["names"].get(acct, "someone") if acct else "someone"
-    since = parse_time(seen.get("updated")) if seen else None
+    since = parse_time(seen.get("updated")) if seen else polled
     hist = [h for h in v["history"] or [] if since is None or h["at"] > since]
     to_me = [h["by"] for h in hist for fld, to in h["items"] if fld == "assignee" and to == me]
     ev = []
-    if seen is None or to_me:
-        by = to_me[-1] if to_me else ""
-        ev.append(("assigned to you" if seen is None else "assigned to you again")
-                  + (f" by {name(by)}" if by and by != me else ""))
-        if seen is None:
-            return ev
-    last = seen.get("last_comment", 0)
-    new = [c for c in v["comments"] if c["id"] > last]
+    if seen is None:
+        theirs_to_me = [b for b in to_me if b != me]
+        if theirs_to_me or (since is not None and v["created"] > since):
+            return ["assigned to you" + (f" by {name(theirs_to_me[-1])}" if theirs_to_me else "")]
+        # No comment id to count from: only comments dated after the last poll are new.
+        new = [c for c in v["comments"] if c["at"] is not None and since is not None and c["at"] > since]
+    else:
+        if to_me:
+            ev.append("assigned to you again" + (f" by {name(to_me[-1])}" if to_me[-1] != me else ""))
+        new = [c for c in v["comments"] if c["id"] > seen.get("last_comment", 0)]
     theirs = [c for c in new if c["by"] != me]
+    # A list cut to its newest (a total above what is shown, or the page's warning) may
+    # hide older new comments when every one shown is new: the count is then a floor, and
+    # when every one shown is the user's, the hidden ones may not be. A warned page's
+    # total is not trusted: nothing yet shows it counts what the tool cut.
+    cut = bool(new) and len(new) == len(v["comments"]) and (v["comment_total"] > len(v["comments"]) or v["warned"])
     if theirs:
-        ev.append(f"{len(theirs)} comment{'s' if len(theirs) > 1 else ''} by "
+        ev.append(f"{len(theirs)}{' or more' if cut else ''} comment{'s' if len(theirs) > 1 or cut else ''} by "
                   + ", ".join(sorted({name(c["by"]) for c in theirs})))
-    elif not new and v["comment_total"] > seen.get("comments", 0):
+    elif cut or (seen is not None and not new and v["comment_total"] > seen.get("comments", 0)):
         ev.append("a comment the result left out: read the ticket")
-    if v["status"] != seen.get("status"):
-        by = [h["by"] for h in hist for fld, _ in h["items"] if fld == "status"]
+    by = [h["by"] for h in hist for fld, _ in h["items"] if fld == "status"]
+    if seen is not None and v["status"] != seen.get("status"):
         if not by or by[-1] != me:
             ev.append(f"status {seen.get('status')} to {v['status']} by "
                       + (name(by[-1]) if by else "someone the result does not name"))
+    elif seen is None and by and by[-1] != me:
+        ev.append(f"status now {v['status']}, changed by {name(by[-1])}")
     return ev
 
 
@@ -968,8 +1001,12 @@ def tickets_cmd(cfg: dict, argv: list[str]) -> int:
         return 2
     if argv == ["query"]:
         mark = ticket_mark(cfg, state)
-        print(f"jql: {TICKET_JQL}" + (f' AND updated >= "{mark}"' if mark else "") + " ORDER BY updated ASC")
-        print(f"fields: {TICKET_FIELDS}  expand: changelog  maxResults: 100")
+        # A first scan records the open tickets as seen; one closed later is still news,
+        # since later scans read every status changed since the mark.
+        print(f"jql: {TICKET_JQL}" + (f' AND updated >= "{mark}"' if mark else " AND statusCategory != Done")
+              + " ORDER BY updated ASC")
+        print(f"fields: {TICKET_FIELDS}  expand: changelog  maxResults: 100  view: full, if the tool takes a "
+              "view (the value step 0 recorded as tickets_view; a compact view carries no account ids)")
         print("then: Write each page the ticket tool returns, as it returned it, to a file of its own, and run "
               "hub.py tickets FILE [--next TOKEN FILE ...]: every page in order, each after the first fetched by "
               "token preceded by --next and the token sent")
@@ -994,7 +1031,7 @@ def tickets_cmd(cfg: dict, argv: list[str]) -> int:
         return 2
     again = " ".join(("--next " + t + " " if t else "") + p for t, p in pages)
     try:
-        issues, complete, moved = ticket_pages(pages)
+        issues, complete, moved, warnings = ticket_pages(pages)
         views = {v["key"]: v for v in map(ticket_view, issues)}
         accounts = {v["assignee"] for v in views.values()}
         if len(accounts) > 1 or (state.get("me") and accounts - {state["me"]}):
@@ -1018,7 +1055,7 @@ def tickets_cmd(cfg: dict, argv: list[str]) -> int:
     kept = [v for v in views.values() if v["reporter"] != me]
     lines, needs = [], []
     for v in sorted(kept, key=lambda v: v["updated"]):
-        ev = [] if first else ticket_events(v, seen.get(v["key"]), me)
+        ev = [] if first else ticket_events(v, seen.get(v["key"]), me, parse_time(state.get("polled")))
         if not ev:
             continue
         owner = (owners.get(v["key"]) or {}).get("peer")
@@ -1027,6 +1064,9 @@ def tickets_cmd(cfg: dict, argv: list[str]) -> int:
             needs.append((v, "; ".join(ev)))
     for line in lines:
         print(line)
+    for p, w in warnings:
+        print(f"WARNING {p}: the ticket tool says: {w}. A comment count on its tickets is a floor where it says "
+              "so; report this warning with the scan")
     if commit:
         # Logged before the snapshot: a crash between the two shows a row twice, rather than none.
         for v, ev in needs:
