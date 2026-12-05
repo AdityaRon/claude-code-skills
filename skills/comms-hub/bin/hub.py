@@ -877,7 +877,7 @@ def ticket_pages(pages: list[tuple[str | None, str]]) -> tuple[list, bool, str, 
             moved = (f"{both[0]} is on two pages: a ticket changed while they were read, so another may have "
                      "been skipped")
         keys |= page_keys
-        page_warns += [d["warning"]] if d.get("warning") else []
+        page_warns += [d["warning"]] if d.get("warning") and d["warning"] not in page_warns else []
         for w in page_warns:
             warnings.append((p, w if isinstance(w, str) else json.dumps(w)))
         if page_warns:
@@ -937,8 +937,7 @@ def ticket_view(issue) -> dict:
             "reporter": who(f["reporter"], f"{key}'s reporter", True),
             "status": status, "updated": jira_time(f["updated"], f"{key} updated"),
             "created": jira_time(f["created"], f"{key} created"), "warned": issue.get("_warned") is True,
-            "comments": comments, "comment_total": total, "total_given": "total" in c,
-            "history": history, "names": names}
+            "comments": comments, "comment_total": total, "history": history, "names": names}
 
 
 def ticket_events(v: dict, seen: dict | None, me: str, polled: dt.datetime | None = None) -> list[str]:
@@ -965,11 +964,11 @@ def ticket_events(v: dict, seen: dict | None, me: str, polled: dt.datetime | Non
             ev.append("assigned to you again" + (f" by {name(to_me[-1])}" if to_me[-1] != me else ""))
         new = [c for c in v["comments"] if c["id"] > seen.get("last_comment", 0)]
     theirs = [c for c in new if c["by"] != me]
-    # A list cut to its newest (a total above what is shown, or, with no total given, the
-    # page's warning) may hide older new comments when every one shown is new: the count
-    # is then a floor, and when every one shown is the user's, the hidden ones may not be.
-    cut = bool(new) and len(new) == len(v["comments"]) and (
-        v["comment_total"] > len(v["comments"]) or (v["warned"] and not v["total_given"]))
+    # A list cut to its newest (a total above what is shown, or the page's warning) may
+    # hide older new comments when every one shown is new: the count is then a floor, and
+    # when every one shown is the user's, the hidden ones may not be. A warned page's
+    # total is not trusted: nothing yet shows it counts what the tool cut.
+    cut = bool(new) and len(new) == len(v["comments"]) and (v["comment_total"] > len(v["comments"]) or v["warned"])
     if theirs:
         ev.append(f"{len(theirs)}{' or more' if cut else ''} comment{'s' if len(theirs) > 1 or cut else ''} by "
                   + ", ".join(sorted({name(c["by"]) for c in theirs})))

@@ -321,9 +321,9 @@ whole context.
      when step 0 recorded a `tickets` tool and its `tickets_query` (a
      record without it is from before the probe: rerun step 0):
      `PY B/hub.py tickets query`
-     prints the JQL, the fields and the expand to send it: the JQL in the
-     recorded `tickets_query` parameter, and `tickets_view` as the view when
-     one is recorded. Write each page
+     prints the JQL, the fields, the expand and the view to send it: the JQL
+     in the recorded `tickets_query` parameter, and for the full view it
+     names, the recorded `tickets_view` value. Write each page
      the tool returns, as it returned it, to `<job tmp>/tickets-N.json`
      (never a summary of it: that is where fields get lost), then
      `PY B/hub.py tickets <every page, in order>`, with `--next <the token
