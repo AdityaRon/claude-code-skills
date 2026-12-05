@@ -839,8 +839,12 @@ def ticket_pages(pages: list[tuple[str | None, str]]) -> tuple[list, bool, str, 
             d = json.loads(Path(p).read_text())
         except (OSError, ValueError, RecursionError) as e:
             raise TicketShape(f"{p}: not a JSON result ({e})")
+        page_warns = []
         if isinstance(d, dict) and "issues" not in d and isinstance(d.get("data"), dict):
-            d = d["data"]   # a tool that wraps its result in one `data` object (the v2 ticket MCP)
+            # A tool that wraps its result in one `data` object (the v2 ticket MCP). A
+            # warning or paging key beside `data` counts as well as one inside it.
+            page_warns = [d["warning"]] if d.get("warning") else []
+            d = {**{k: x for k, x in d.items() if k not in ("data", "warning")}, **d["data"]}
         if not isinstance(d, dict) or not isinstance(d.get("issues"), list):
             raise TicketShape(f"{p}: no `issues` list; Write the ticket tool's result as it returned it")
         if isinstance(d.get("isLast"), bool):
@@ -873,9 +877,10 @@ def ticket_pages(pages: list[tuple[str | None, str]]) -> tuple[list, bool, str, 
             moved = (f"{both[0]} is on two pages: a ticket changed while they were read, so another may have "
                      "been skipped")
         keys |= page_keys
-        if d.get("warning"):
-            w = d["warning"]
+        page_warns += [d["warning"]] if d.get("warning") else []
+        for w in page_warns:
             warnings.append((p, w if isinstance(w, str) else json.dumps(w)))
+        if page_warns:
             for x in d["issues"]:
                 if isinstance(x, dict):
                     x["_warned"] = True
@@ -932,7 +937,8 @@ def ticket_view(issue) -> dict:
             "reporter": who(f["reporter"], f"{key}'s reporter", True),
             "status": status, "updated": jira_time(f["updated"], f"{key} updated"),
             "created": jira_time(f["created"], f"{key} created"), "warned": issue.get("_warned") is True,
-            "comments": comments, "comment_total": total, "history": history, "names": names}
+            "comments": comments, "comment_total": total, "total_given": "total" in c,
+            "history": history, "names": names}
 
 
 def ticket_events(v: dict, seen: dict | None, me: str, polled: dt.datetime | None = None) -> list[str]:
@@ -959,13 +965,15 @@ def ticket_events(v: dict, seen: dict | None, me: str, polled: dt.datetime | Non
             ev.append("assigned to you again" + (f" by {name(to_me[-1])}" if to_me[-1] != me else ""))
         new = [c for c in v["comments"] if c["id"] > seen.get("last_comment", 0)]
     theirs = [c for c in new if c["by"] != me]
-    # A list cut to its newest (a total above what is shown, or the page's warning) may
-    # hide older new comments when every one shown is new: the count is then a floor.
-    cut = bool(new) and len(new) == len(v["comments"]) and (v["comment_total"] > len(v["comments"]) or v["warned"])
+    # A list cut to its newest (a total above what is shown, or, with no total given, the
+    # page's warning) may hide older new comments when every one shown is new: the count
+    # is then a floor, and when every one shown is the user's, the hidden ones may not be.
+    cut = bool(new) and len(new) == len(v["comments"]) and (
+        v["comment_total"] > len(v["comments"]) or (v["warned"] and not v["total_given"]))
     if theirs:
         ev.append(f"{len(theirs)}{' or more' if cut else ''} comment{'s' if len(theirs) > 1 or cut else ''} by "
                   + ", ".join(sorted({name(c["by"]) for c in theirs})))
-    elif seen is not None and not new and v["comment_total"] > seen.get("comments", 0):
+    elif cut or (seen is not None and not new and v["comment_total"] > seen.get("comments", 0)):
         ev.append("a comment the result left out: read the ticket")
     by = [h["by"] for h in hist for fld, _ in h["items"] if fld == "status"]
     if seen is not None and v["status"] != seen.get("status"):

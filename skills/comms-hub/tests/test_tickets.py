@@ -30,7 +30,7 @@ Mutations (run.py --mutate applies each and expects this file to fail):
   missing-field-ok: hub.py: `    if missing:
         raise TicketShape(f"{key}: no` => `    if False:
         raise TicketShape(f"{key}: no`
-  data-not-unwrapped: hub.py: `            d = d["data"]   # a tool` => `            pass   # a tool`
+  data-not-unwrapped: hub.py: `if isinstance(d, dict) and "issues" not in d and isinstance(d.get("data"), dict):` => `if False:`
   compact-view-unnamed: hub.py: `has no accountId: ask the ticket tool for its full view (view: full), "` => `has no accountId, "`
   query-view-unnamed: hub.py: `maxResults: 100  view: full (a tool with a "` => `maxResults: 100 (a tool with a "`
   first-scan-unbounded: hub.py: `if mark else " AND statusCategory != Done")` => `if mark else "")`
@@ -40,7 +40,13 @@ Mutations (run.py --mutate applies each and expects this file to fail):
   unseen-comments-undated-ok: hub.py: `if c["at"] is not None and since is not None and c["at"] > since]` => `if True]`
   unseen-status-silent: hub.py: `    elif seen is None and by and by[-1] != me:` => `    elif False:`
   cut-not-a-floor: hub.py: `{' or more' if cut else ''}` => `{''}`
-  cut-ignores-warning: hub.py: `or v["warned"])` => `or False)`
+  cut-ignores-warning: hub.py: `or (v["warned"] and not v["total_given"]))` => `or False)`
+  warning-over-total: hub.py: `or (v["warned"] and not v["total_given"]))` => `or v["warned"])`
+  cut-mine-silent: hub.py: `    elif cut or (seen is not None and not new` => `    elif (seen is not None and not new`
+  warning-beside-data-dropped: hub.py: `page_warns = [d["warning"]] if d.get("warning") else []
+            d = {` => `page_warns = []
+            d = {`
+  paging-beside-data-dropped: hub.py: `d = {**{k: x for k, x in d.items() if k not in ("data", "warning")}, **d["data"]}` => `d = d["data"]`
   cut-when-some-old: hub.py: `cut = bool(new) and len(new) == len(v["comments"]) and` => `cut = bool(new) and`
   warning-dropped: hub.py: `print(f"WARNING {p}: the ticket tool says` => `(f"WARNING {p}: the ticket tool says`
 """
@@ -317,23 +323,48 @@ class Tickets(unittest.TestCase):
         self.assertTrue({"APP-5", "APP-8", "APP-9"} <= set(state["tickets"]))
 
     def test_a_cut_comment_list_counts_as_a_floor(self):
-        self.seed(issue("APP-1", comments=[("100", ANA)]), issue("APP-2", comments=[("100", ANA)]),
-                  issue("APP-3", comments=[("100", ANA)]))
+        self.seed(*(issue(f"APP-{n}", comments=[("100", ANA)]) for n in range(1, 6)))
         later = "2026-12-03T09:00:00.000-0800"
-        warned = self.page(issue("APP-1", updated=later, comments=[("102", ANA), ("103", BEN)]),
-                           issue("APP-3", updated=later, comments=[("100", ANA), ("101", ANA)]),
-                           startAt=0, maxResults=50, total=2,
-                           warning="18 of 100 issues had more comments than shown; the newest are shown")
+        say = ("18 of 100 issues had more comments than shown; the newest are shown")
+
+        def untotalled(i):   # a tool that gives no comment total: only the page's warning says a list is cut
+            del i["fields"]["comment"]["total"]
+            return i
+        warned = self.page(untotalled(issue("APP-1", updated=later, comments=[("102", ANA), ("103", BEN)])),
+                           untotalled(issue("APP-3", updated=later, comments=[("100", ANA), ("101", ANA)])),
+                           untotalled(issue("APP-4", updated=later, comments=[("104", ME)])),
+                           issue("APP-5", updated=later, comments=[("106", BEN)]),
+                           startAt=0, maxResults=50, total=4, warning=say)
         rc, lines = self.hub("tickets", warned, now="2026-12-03T18:00:00Z")
-        self.assertEqual(lines[:3], [
+        self.assertEqual(lines[:5], [
             f"NEEDS-YOU APP-1 {SITE}/browse/APP-1: 2 or more comments by Ana, Ben",
             f"NEEDS-YOU APP-3 {SITE}/browse/APP-3: 1 comment by Ana",
-            f"WARNING {warned}: the ticket tool says: 18 of 100 issues had more comments than shown; the newest are "
-            "shown. A comment count on its tickets is a floor where it says so; report this warning with the scan"])
+            # Every comment shown is the user's: the hidden older ones may be someone else's.
+            f"NEEDS-YOU APP-4 {SITE}/browse/APP-4: a comment the result left out: read the ticket",
+            # Its total says its list is whole, whatever the page warns.
+            f"NEEDS-YOU APP-5 {SITE}/browse/APP-5: 1 comment by Ben",
+            f"WARNING {warned}: the ticket tool says: {say}. A comment count on its tickets is a floor where it says "
+            "so; report this warning with the scan"])
         # A total above what is shown cuts the list too, with no warning.
-        rc, lines = self.hub("tickets", self.page(issue("APP-2", updated=later, comments=[("105", ANA)], total=5)),
+        rc, lines = self.hub("tickets", self.page(issue("APP-2", updated=later, comments=[("105", ANA)], total=5),
+                                                  issue("APP-4", updated=later, comments=[("110", ME)], total=5)),
                              now="2026-12-03T18:00:00Z")
-        self.assertEqual(lines[0], f"NEEDS-YOU APP-2 {SITE}/browse/APP-2: 1 or more comments by Ana")
+        self.assertEqual(lines[:2], [f"NEEDS-YOU APP-2 {SITE}/browse/APP-2: 1 or more comments by Ana",
+                                     f"NEEDS-YOU APP-4 {SITE}/browse/APP-4: a comment the result left out: read the "
+                                     "ticket"])
+
+    def test_a_warning_beside_data_counts(self):
+        later = "2026-12-03T09:00:00.000-0800"
+        self.seed(issue("APP-1", comments=[("100", ANA)]))
+        i = issue("APP-1", updated=later, comments=[("102", ANA)])
+        del i["fields"]["comment"]["total"]
+        p = self.env.dir / "beside.json"
+        p.write_text(json.dumps({"data": {"issues": [i]}, "isLast": True, "warning": "comments cut"}))
+        rc, lines = self.hub("tickets", str(p), now="2026-12-03T18:00:00Z")
+        self.assertEqual((rc, lines[:2]), (0, [
+            f"NEEDS-YOU APP-1 {SITE}/browse/APP-1: 1 or more comments by Ana",
+            f"WARNING {p}: the ticket tool says: comments cut. A comment count on its tickets is a floor where it "
+            "says so; report this warning with the scan"]))
 
     def test_a_result_wrapped_in_data_reads_as_its_inside(self):
         # The v2 ticket MCP returns {"data": {"issues": [...], "nextPageToken", "isLast", "warning"}}.
