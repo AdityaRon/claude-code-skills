@@ -122,10 +122,12 @@ the state dir, the tmp dir, the Slack ids and the routes):
 `tickets` is a tool that runs a JQL search and returns a page of issues, never
 one that reads a single issue by key (such as `getJiraIssue`). Before
 recording it, probe it once: send `assignee = currentUser()` for one result,
-with the fields and view `PY B/hub.py tickets query` prints. Record it only
-when that result's assignee carries an `accountId`, with `tickets_query` (the
-parameter the JQL went in) and `tickets_view` (the view value sent). Otherwise
-leave all three empty, and tell the user which tool was tried.
+with the fields `PY B/hub.py tickets query` prints, and its full view (such
+as `view: full`) if the tool takes a view; send no view if it takes none.
+Record it only when that result's assignee carries an `accountId`, with
+`tickets_query` (the parameter the JQL went in) and `tickets_view` (the view
+value sent, or empty when none was sent). Otherwise leave all three empty,
+and tell the user which tool was tried.
 
 Leave a key empty when its tool is missing, and tell the user: doctor fails on
 it, and the tick cannot run without it. Then `PY B/hub.py launch --check`: a
@@ -321,11 +323,10 @@ whole context.
      when step 0 recorded a `tickets` tool and its `tickets_query` (a
      record without it is from before the probe: rerun step 0):
      `PY B/hub.py tickets query`
-     prints the JQL, the fields, the expand and the view to send it: the JQL
-     in the recorded `tickets_query` parameter, and for the full view it
-     names, the recorded `tickets_view` value (no view, when that is
-     empty). Write each page
-     the tool returns, as it returned it, to `<job tmp>/tickets-N.json`
+     prints the JQL, the fields and the expand to send. Send the JQL in the
+     recorded `tickets_query` parameter, and the recorded `tickets_view` as
+     the view, or no view when it is empty. Write each page the tool
+     returns, as it returned it, to `<job tmp>/tickets-N.json`
      (never a summary of it: that is where fields get lost), then
      `PY B/hub.py tickets <every page, in order>`, with `--next <the token
      sent>` before each page fetched by a page token. Each `ROUTE <session>`
