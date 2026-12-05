@@ -32,7 +32,7 @@ Mutations (run.py --mutate applies each and expects this file to fail):
         raise TicketShape(f"{key}: no`
   data-not-unwrapped: hub.py: `if isinstance(d, dict) and "issues" not in d and isinstance(d.get("data"), dict):` => `if False:`
   compact-view-unnamed: hub.py: `has no accountId: ask the ticket tool for its full view (view: full), "` => `has no accountId, "`
-  query-view-unnamed: hub.py: `maxResults: 100  view: full (a tool with a "` => `maxResults: 100 (a tool with a "`
+  query-view-unnamed: hub.py: `maxResults: 100  view: full, if the tool takes a "` => `maxResults: 100, if the tool takes a "`
   first-scan-unbounded: hub.py: `if mark else " AND statusCategory != Done")` => `if mark else "")`
   unseen-assigned-anyway: hub.py: `if theirs_to_me or (since is not None and v["created"] > since):` => `if True:`
   created-not-evidence: hub.py: `if theirs_to_me or (since is not None and v["created"] > since):` => `if theirs_to_me:`

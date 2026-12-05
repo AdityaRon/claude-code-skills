@@ -114,7 +114,7 @@ the state dir, the tmp dir, the Slack ids and the routes):
  "list_agents": "ListAgents", "send_message": "SendMessage",
  "trigger": "<the tick's cron expression, from CronList>", "tickets": "<tool name, or empty>",
  "tickets_query": "<its JQL parameter's name, or empty>",
- "tickets_view": "<its view value that carries account ids, such as full, or empty when it has no views>",
+ "tickets_view": "<the view value the probe sent, such as full, or empty when it sent none>",
  "slack_delete_scheduled": "<tool name, or empty>", "slack_react": "<tool name, or empty>",
  "push_notification": "<tool name, or empty>"}
 ```
@@ -323,9 +323,9 @@ whole context.
      when step 0 recorded a `tickets` tool and its `tickets_query` (a
      record without it is from before the probe: rerun step 0):
      `PY B/hub.py tickets query`
-     prints the JQL, the fields and the expand to send. Send the JQL in the
-     recorded `tickets_query` parameter, and the recorded `tickets_view` as
-     the view, or no view when it is empty. Write each page the tool
+     prints the JQL, the fields and the expand to send, and names the full
+     view. Send the JQL in the recorded `tickets_query` parameter, and the
+     recorded `tickets_view` as the view, or no view when it is empty. Write each page the tool
      returns, as it returned it, to `<job tmp>/tickets-N.json`
      (never a summary of it: that is where fields get lost), then
      `PY B/hub.py tickets <every page, in order>`, with `--next <the token

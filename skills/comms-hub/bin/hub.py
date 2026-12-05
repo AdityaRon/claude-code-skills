@@ -1005,8 +1005,8 @@ def tickets_cmd(cfg: dict, argv: list[str]) -> int:
         # since later scans read every status changed since the mark.
         print(f"jql: {TICKET_JQL}" + (f' AND updated >= "{mark}"' if mark else " AND statusCategory != Done")
               + " ORDER BY updated ASC")
-        print(f"fields: {TICKET_FIELDS}  expand: changelog  maxResults: 100  view: full (a tool with a "
-              "compact view must return the full one, which carries account ids)")
+        print(f"fields: {TICKET_FIELDS}  expand: changelog  maxResults: 100  view: full, if the tool takes a "
+              "view (the value step 0 recorded as tickets_view; a compact view carries no account ids)")
         print("then: Write each page the ticket tool returns, as it returned it, to a file of its own, and run "
               "hub.py tickets FILE [--next TOKEN FILE ...]: every page in order, each after the first fetched by "
               "token preceded by --next and the token sent")
