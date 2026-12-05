@@ -74,6 +74,20 @@ run
   && pass "no send tool recorded: the mcp list is consulted again, and the key is named" || fail "no send tool" "rc=$RC $OUT"
 
 echo ""
+echo "=== a tickets tool needs the JQL parameter step 0's probe records ==="
+# The 11-26 record on the work machine: a one-issue read, from before the probe.
+jq '.slack_send = "mcp__slack__send" | .tickets = "getJiraIssue"' "$TMP/state/preflight.json" > "$TMP/p.json" \
+  && mv "$TMP/p.json" "$TMP/state/preflight.json"
+run
+[[ $RC == 1 && "$OUT" == *"FAIL  tickets: getJiraIssue"*"no tickets_query recorded"*"rerun step 0"* ]] \
+  && pass "a tickets tool with no query parameter fails, saying to rerun step 0" || fail "tickets no query" "rc=$RC $OUT"
+jq '.tickets = "searchJiraIssuesUsingJql" | .tickets_query = "jql" | .tickets_view = "full"' "$TMP/state/preflight.json" \
+  > "$TMP/p.json" && mv "$TMP/p.json" "$TMP/state/preflight.json"
+run
+[[ $RC == 0 && "$OUT" == *"ok    tickets: searchJiraIssuesUsingJql, its JQL in jql"* ]] \
+  && pass "a search tool with its query parameter holds" || fail "tickets ok" "rc=$RC $OUT"
+
+echo ""
 echo "=== gh signed in as someone else ==="
 printf '#!/bin/sh\ncase "$1 $2" in "auth status") exit 0 ;; "api user") echo other-account ;; esac\n' > "$TMP/bin/gh"
 run
