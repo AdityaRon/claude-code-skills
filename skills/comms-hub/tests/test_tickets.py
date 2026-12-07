@@ -24,7 +24,7 @@ Mutations (run.py --mutate applies each and expects this file to fail):
   hold-recorded: hub.py: `            if v["key"] in holds:
                 continue` => `            if False:
                 continue`
-  hold-moves-the-mark: hub.py: `polled = min([now()] + [views[k]["updated"] for k in holds])` => `polled = now()`
+  hold-moves-the-mark: hub.py: `polled = min([now(), written] + [views[k]["updated"] for k in holds])` => `polled = min([now(), written])`
   comment-ids-as-text: hub.py: `comments.append({"id": int(x["id"]),` => `comments.append({"id": x["id"],`
   other-assignee-ok: hub.py: `if len(accounts) > 1 or (state.get("me") and accounts - {state["me"]}):` => `if False:`
   missing-field-ok: hub.py: `    if missing:
@@ -49,6 +49,20 @@ Mutations (run.py --mutate applies each and expects this file to fail):
   paging-beside-data-dropped: hub.py: `d = {**{k: x for k, x in d.items() if k not in ("data", "warning")}, **d["data"]}` => `d = d["data"]`
   cut-when-some-old: hub.py: `cut = bool(new) and len(new) == len(v["comments"]) and` => `cut = bool(new) and`
   warning-dropped: hub.py: `print(f"WARNING {p}: the ticket tool says` => `(f"WARNING {p}: the ticket tool says`
+  minute-form-dropped: hub.py: `return dt.datetime.strptime(s, "%Y-%m-%dT%H:%M%z") + dt.timedelta(seconds=59, microseconds=999999)` => `raise ValueError(s)`
+  minute-read-as-start: hub.py: `return dt.datetime.strptime(s, "%Y-%m-%dT%H:%M%z") + dt.timedelta(seconds=59, microseconds=999999)` => `return dt.datetime.strptime(s, "%Y-%m-%dT%H:%M%z")`
+  no-comment-list-fails: hub.py: `    if no_list(c, "comments"):
+        c = {**c, "comments": []}` => `    if False:
+        c = {**c, "comments": []}`
+  no-list-any-total: hub.py: `key not in v and type(v.get("total")) is int and v["total"] == 0` => `key not in v`
+  no-history-list-fails: hub.py: `        if no_list(ch, "histories"):` => `        if False:`
+  note-dropped: hub.py: `print(f"NOTE {p}: {n} of {of} tickets came back` => `(f"NOTE {p}: {n} of {of} tickets came back`
+  note-on-a-full-page: hub.py: `        if n:
+            bare.append(` => `        if True:
+            bare.append(`
+  changelog-not-in-fields: hub.py: `else ",changelog" if exp == "" else` => `else "" if exp == "" else`
+  expand-name-unread: hub.py: `(f"  {exp}: changelog" if isinstance(exp, str) and exp else` => `("  expand: changelog" if isinstance(exp, str) and exp else`
+  mark-at-commit: hub.py: `polled = min([now(), written] + [views[k]["updated"] for k in holds])` => `polled = min([now()] + [views[k]["updated"] for k in holds])`
 """
 import contextlib
 import io
@@ -64,16 +78,17 @@ import hub
 ME, ANA, BEN = "acct-me", "acct-ana", "acct-ben"
 NAMES = {ME: "Me", ANA: "Ana", BEN: "Ben"}
 SITE = "https://acme.atlassian.net"
+LATER = 1893456000   # 2030-01-01Z
 
 
 def person(acct):
     return {"accountId": acct, "displayName": NAMES[acct]} if acct else None
 
 
-def issue(key, status="To Do", reporter=ANA, comments=(), updated="2026-12-01T09:00:00.000-0800", history=None,
+def issue(key, status="To Do", reporter=ANA, comments=(), updated="2026-12-01T09:00:00.000-0800", history=(),
           created="2026-11-01T09:00:00.000-0800", total=None):
-    """One issue as Jira's search returns it with fields=assignee,reporter,status,updated,created,comment.
-    A comment is (id, author) or (id, author, created)."""
+    """One issue as Jira's search returns it with fields=assignee,reporter,status,updated,created,comment and
+    the changelog. A comment is (id, author) or (id, author, created); history=None leaves the changelog out."""
     i = {"key": key, "self": f"{SITE}/rest/api/3/issue/{key.split('-')[1]}0",
          "fields": {"assignee": person(ME), "reporter": person(reporter), "status": {"name": status},
                     "updated": updated, "created": created,
@@ -101,6 +116,7 @@ class Tickets(unittest.TestCase):
         p = self.env.dir / f"page{self.n}.json"
         p.write_text(json.dumps({"issues": list(issues), **(paging or {"startAt": 0, "maxResults": 50,
                                                                       "total": len(issues)})}))
+        os.utime(p, (LATER, LATER))   # written after any pinned now, so the poll mark is that now
         return str(p)
 
     def hub(self, *argv, now=None):
@@ -387,6 +403,86 @@ class Tickets(unittest.TestCase):
                       lines[0])
         self.assertFalse((self.env.state / "tickets.json").exists())
         self.assertIn("view: full", self.hub("tickets", "query")[1][1])
+
+    def test_the_v2_tools_page_reads(self):
+        # The work machine's page of 12-07: times to the minute, {"total": 0} for no comments, and no
+        # changelog (the tool has no expand), all inside `data`.
+        def v2(key, comments=()):
+            i = issue(key, updated="2026-12-01T09:41-0800", created="2026-11-01T09:00-0800", history=None,
+                      comments=[(c, ANA, "2026-12-01T09:40-0800") for c in comments])
+            if not comments:
+                i["fields"]["comment"] = {"total": 0}
+            return i
+        p = self.env.dir / "v2.json"
+        p.write_text(json.dumps({"data": {"issues": [v2("APP-1", ["100"]), v2("APP-2")], "isLast": True}}))
+        os.utime(p, (LATER, LATER))
+        note = ("tickets came back with no changelog, so who changed a status, and who assigned you one, are "
+                "unknown for them; ask for it as hub.py tickets query says, and report this note with the scan")
+        self.assertEqual(self.hub("tickets", str(p)), (0, [
+            f"NOTE {p}: 2 of 2 {note}",
+            "tickets: first run, 2 read; --commit records them as seen and routes nothing",
+            f"then: hub.py tickets --commit {p}"]))
+        self.assertEqual(self.hub("tickets", "--commit", str(p))[0], 0)
+        later = self.page(v2("APP-1", ["100", "101"]), issue("APP-2", updated="2026-12-02T09:00-0800"))
+        self.assertEqual(self.hub("tickets", later, now="2026-12-03T18:00:00Z"), (0, [
+            f"NEEDS-YOU APP-1 {SITE}/browse/APP-1: 1 comment by Ana",
+            f"NOTE {later}: 1 of 2 {note}",
+            "tickets: 2 read (0 filed by you, skipped); 1 with news: 0 to route, 1 for you",
+            f"then: route them, then hub.py tickets --commit [--hold KEY for each owner offline] {later}"]))
+
+    def test_no_list_reads_as_empty_only_at_a_total_of_0(self):
+        ok = issue("APP-1")
+        ok["fields"]["comment"], ok["changelog"] = {"total": 0}, {"total": 0}
+        self.assertEqual(self.hub("tickets", self.page(ok))[0], 0)
+        for shape in ({"total": 2}, {}, {"total": False}):   # False == 0 in Python, but is no total
+            i = issue("APP-1")
+            i["fields"]["comment"] = shape
+            rc, lines = self.hub("tickets", self.page(i))
+            self.assertEqual(rc, 2, shape)
+            self.assertIn("status or comment is not the shape Jira returns", lines[0])
+        i = issue("APP-1")
+        i["changelog"] = {"total": 3}
+        rc, lines = self.hub("tickets", self.page(i))
+        self.assertEqual(rc, 2)
+        self.assertIn("a changelog with no histories", lines[0])
+
+    def test_a_minute_time_is_read_as_the_end_of_its_minute(self):
+        # The last poll ran at 18:00:20Z. The tool gives 18:00 for an assignment at 18:00:40, which is
+        # news; one it gives as 17:59 came before the poll.
+        self.assertEqual(self.hub("tickets", "--commit", self.page(issue("APP-1")), now="2026-12-02T18:00:20Z")[0], 0)
+        news = self.page(
+            issue("APP-7", updated="2026-12-02T10:00-0800", created="2026-11-01T09:00-0800",
+                  history=[("2026-12-02T10:00-0800", ANA, [("assignee", ME)])]),
+            issue("APP-8", updated="2026-12-02T10:00-0800", created="2026-11-01T09:00-0800",
+                  history=[("2026-12-02T09:59-0800", BEN, [("assignee", ME)])]))
+        self.assertEqual(self.hub("tickets", news, now="2026-12-02T19:00:00Z")[1][:2], [
+            f"NEEDS-YOU APP-7 {SITE}/browse/APP-7: assigned to you by Ana",
+            "tickets: 2 read (0 filed by you, skipped); 1 with news: 0 to route, 1 for you"])
+
+    def test_the_poll_mark_is_when_the_page_was_written(self):
+        # Read at 18:00 and committed at 18:10: Ana assigned APP-8 at 18:05, after the read, so it was on no page.
+        f = self.page(issue("APP-1"))
+        read = hub.parse_time("2026-12-02T18:00:00Z").timestamp()
+        os.utime(f, (read, read))
+        self.assertEqual(self.hub("tickets", "--commit", f, now="2026-12-02T18:10:00Z")[0], 0)
+        self.assertEqual(json.loads((self.env.state / "tickets.json").read_text())["polled"],
+                         "2026-12-02T18:00:00+00:00")
+        news = self.page(issue("APP-8", updated="2026-12-02T10:05:00.000-0800",
+                               history=[("2026-12-02T10:05:00.000-0800", ANA, [("assignee", ME)])]))
+        self.assertEqual(self.hub("tickets", news, now="2026-12-02T19:00:00Z")[1][0],
+                         f"NEEDS-YOU APP-8 {SITE}/browse/APP-8: assigned to you by Ana")
+
+    def test_the_query_says_where_the_changelog_goes(self):
+        pf, f = self.env.state / "preflight.json", f"fields: {hub.TICKET_FIELDS}"
+        lines = self.hub("tickets", "query")[1]
+        # No tickets_expand recorded (a record from before it, or none): both ways.
+        self.assertTrue(lines[1].startswith(f + ",changelog  expand: changelog  maxResults: 100"), lines[1])
+        self.assertTrue(lines[2].startswith("changelog: step 0 recorded no tickets_expand"), lines[2])
+        for exp, want in (("", f + ",changelog  maxResults: 100"), ("params", f + "  params: changelog  maxResults")):
+            pf.write_text(json.dumps({"tickets": "search", "tickets_query": "jql", "tickets_expand": exp}))
+            lines = self.hub("tickets", "query")[1]
+            self.assertTrue(lines[1].startswith(want), (exp, lines[1]))
+            self.assertTrue(lines[2].startswith("then:"), lines[2])
 
 
 if __name__ == "__main__":

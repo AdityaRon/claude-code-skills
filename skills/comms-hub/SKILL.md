@@ -114,6 +114,7 @@ the state dir, the tmp dir, the Slack ids and the routes):
  "list_agents": "ListAgents", "send_message": "SendMessage",
  "trigger": "<the tick's cron expression, from CronList>", "tickets": "<tool name, or empty>",
  "tickets_query": "<its JQL parameter's name, or empty>",
+ "tickets_expand": "<its expand parameter's name, or empty when it takes none>",
  "tickets_view": "<the view value the probe sent, such as full, or empty when it sent none>",
  "slack_delete_scheduled": "<tool name, or empty>", "slack_react": "<tool name, or empty>",
  "push_notification": "<tool name, or empty>"}
@@ -122,12 +123,15 @@ the state dir, the tmp dir, the Slack ids and the routes):
 `tickets` is a tool that runs a JQL search and returns a page of issues, never
 one that reads a single issue by key (such as `getJiraIssue`). Before
 recording it, probe it once: send `assignee = currentUser()` for one result,
-with the fields `PY B/hub.py tickets query` prints, and its full view (such
-as `view: full`) if the tool takes a view; send no view if it takes none.
-Record it only when that result's assignee carries an `accountId`, with
-`tickets_query` (the parameter the JQL went in) and `tickets_view` (the view
-value sent, or empty when none was sent). Otherwise leave all three empty,
-and tell the user which tool was tried.
+with the fields `PY B/hub.py tickets query` prints (`changelog` among them),
+`changelog` in the tool's expand parameter too if it has one, and its full
+view (such as `view: full`) if the tool takes a view; send no view if it takes
+none. Record it only when that result's assignee carries an `accountId` and
+the issue a `changelog`, with `tickets_query` (the parameter the JQL went in),
+`tickets_expand` (the expand parameter, or empty when the tool has none and
+the changelog came back from fields) and `tickets_view` (the view value sent,
+or empty when none was sent). Otherwise leave all four empty, and tell the
+user which tool was tried.
 
 Leave a key empty when its tool is missing, and tell the user: doctor fails on
 it, and the tick cannot run without it. Then `PY B/hub.py launch --check`: a
@@ -320,14 +324,17 @@ whole context.
      and say mentions are truncated, never quiet. A tick that ends before this
      records nothing, so the next tick searches the gap too.
    - Tickets others assigned to the user, with `scan: full` only, and only
-     when step 0 recorded a `tickets` tool and its `tickets_query` (a
-     record without it is from before the probe: rerun step 0):
+     when step 0 recorded a `tickets` tool, its `tickets_query` and a
+     `tickets_expand`, even an empty one (a record without them is from
+     before the probe: rerun step 0):
      `PY B/hub.py tickets query`
-     prints the JQL, the fields and the expand to send, and names the full
+     prints the JQL and the fields to send, the changelog where the recorded
+     `tickets_expand` puts it, and names the full
      view. Send the JQL in the recorded `tickets_query` parameter, and the
      recorded `tickets_view` as the view, or no view when it is empty. Write each page the tool
-     returns, as it returned it, to `<job tmp>/tickets-N.json`
-     (never a summary of it: that is where fields get lost), then
+     returns, as it returned it and as soon as it returns, to
+     `<job tmp>/tickets-N.json` (never a summary of it: that is where fields
+     get lost; the file's time is the poll's mark), then
      `PY B/hub.py tickets <every page, in order>`, with `--next <the token
      sent>` before each page fetched by a page token. Each `ROUTE <session>`
      line goes to that session in step 3, as a ticket item. Each
@@ -338,7 +345,9 @@ whole context.
      seen and logs each NEEDS-YOU under Needs you; pass `--hold <KEY>` after
      `--commit` for each ticket step 3 held for an offline owner, so the
      next scan shows it again. A `WARNING` line (the tool cut a ticket's
-     comments to the newest) goes in the report with the scan. TRUNCATED or
+     comments to the newest) goes in the report with the scan, and so does a
+     `NOTE` line (a page came back with no changelog, so who assigned a
+     ticket or changed its status is unknown there). TRUNCATED or
      exit 2: commit nothing and say
      tickets are unknown. This step reads: never
      change a ticket's status, assignee or fields. Never read the ticket
