@@ -96,7 +96,7 @@ else
   TK=$(jq -r '.tickets // empty' "$REC")
   if [[ -n "$TK" ]]; then
     TQ=$(jq -r '.tickets_query // empty' "$REC")
-    TE=$(jq -r 'if has("tickets_expand") then .tickets_expand else "-" end' "$REC")
+    TE=$(jq -r 'if (.tickets_expand | type) == "string" then .tickets_expand else "-" end' "$REC")
     if [[ -z "$TQ" ]]; then
       bad "tickets: $TK" "no tickets_query recorded: the ticket step needs a JQL search tool, not a one-issue read; rerun step 0, which probes it"
     elif [[ "$TE" == - ]]; then

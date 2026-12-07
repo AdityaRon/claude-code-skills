@@ -87,6 +87,10 @@ run
 # A record from before tickets_expand: the query cannot say where the changelog goes.
 [[ $RC == 1 && "$OUT" == *"FAIL  tickets: searchJiraIssuesUsingJql"*"no tickets_expand recorded"*"rerun step 0"* ]] \
   && pass "a search tool with no tickets_expand fails, saying to rerun step 0" || fail "tickets no expand" "rc=$RC $OUT"
+jq '.tickets_expand = null' "$TMP/state/preflight.json" > "$TMP/p.json" && mv "$TMP/p.json" "$TMP/state/preflight.json"
+run
+[[ $RC == 1 && "$OUT" == *"no tickets_expand recorded"* ]] \
+  && pass "a null tickets_expand fails, as hub.py reads it as not recorded" || fail "tickets null expand" "rc=$RC $OUT"
 for e in '"" fields' '"expand" expand'; do
   set -- $e
   jq ".tickets_expand = $1" "$TMP/state/preflight.json" > "$TMP/p.json" && mv "$TMP/p.json" "$TMP/state/preflight.json"
