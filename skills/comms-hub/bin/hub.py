@@ -1133,8 +1133,11 @@ def tickets_cmd(cfg: dict, argv: list[str]) -> int:
         # The mark is when the first page was written, not now: an event between that
         # read and this commit was on no page, and a later scan reads a ticket it never
         # recorded only from the mark on, so one assigned in between was never news.
-        # A held ticket's mark is just before its last change, which is its news.
-        polled = min([now(), written] + [views[k]["updated"] - dt.timedelta(microseconds=1) for k in holds])
+        # A held ticket is read again: a recorded one (its news read from its snapshot)
+        # once the mark is at its last change, so the query returns it; one never
+        # recorded (its news read by time, after the last mark) at that last mark.
+        held = [views[k]["updated"] if k in seen else parse_time(state["polled"]) for k in holds]
+        polled = min([now(), written] + held)
         write_whole(path, json.dumps({**state, "me": me, "polled": polled.isoformat(), "tickets": seen,
                                       "owners": owners}, indent=1) + "\n")
     if first:

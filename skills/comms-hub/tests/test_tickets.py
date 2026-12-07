@@ -24,8 +24,8 @@ Mutations (run.py --mutate applies each and expects this file to fail):
   hold-recorded: hub.py: `            if v["key"] in holds:
                 continue` => `            if False:
                 continue`
-  hold-moves-the-mark: hub.py: `+ [views[k]["updated"] - dt.timedelta(microseconds=1) for k in holds])` => `)`
-  hold-mark-at-its-news: hub.py: `[views[k]["updated"] - dt.timedelta(microseconds=1) for k in holds]` => `[views[k]["updated"] for k in holds]`
+  hold-moves-the-mark: hub.py: `polled = min([now(), written] + held)` => `polled = min([now(), written])`
+  unrecorded-hold-at-its-change: hub.py: `held = [views[k]["updated"] if k in seen else parse_time(state["polled"]) for k in holds]` => `held = [views[k]["updated"] for k in holds]`
   comment-ids-as-text: hub.py: `comments.append({"id": int(x["id"]),` => `comments.append({"id": x["id"],`
   other-assignee-ok: hub.py: `if len(accounts) > 1 or (state.get("me") and accounts - {state["me"]}):` => `if False:`
   missing-field-ok: hub.py: `    if missing:
@@ -474,14 +474,16 @@ class Tickets(unittest.TestCase):
                          f"NEEDS-YOU APP-8 {SITE}/browse/APP-8: assigned to you by Ana")
 
     def test_a_held_ticket_never_recorded_shows_again(self):
-        # Ana assigned APP-9 at 10:00 (minutes only, as the v2 tool gives it): its news is its last change.
+        # Ana assigned APP-9 at 10:00 (minutes only, as the v2 tool gives it). Its news is read by time, so
+        # it must show again whether the assignment is its last change or Ben edited it at 10:30.
         self.seed(issue("APP-1"))
-        news = self.page(issue("APP-9", updated="2026-12-03T10:00-0800", created="2026-11-01T09:00-0800",
-                               history=[("2026-12-03T10:00-0800", ANA, [("assignee", ME)])]))
         want = f"NEEDS-YOU APP-9 {SITE}/browse/APP-9: assigned to you by Ana"
-        rc, lines = self.hub("tickets", "--commit", "--hold", "APP-9", news, now="2026-12-03T18:30:00Z")
-        self.assertEqual((rc, lines[0]), (0, want))
-        self.assertEqual(self.hub("tickets", news, now="2026-12-03T19:00:00Z")[1][0], want)
+        for last in ("2026-12-03T10:00-0800", "2026-12-03T10:30-0800"):
+            news = self.page(issue("APP-9", updated=last, created="2026-11-01T09:00-0800",
+                                   history=[("2026-12-03T10:00-0800", ANA, [("assignee", ME)])]))
+            rc, lines = self.hub("tickets", "--commit", "--hold", "APP-9", news, now="2026-12-03T18:30:00Z")
+            self.assertEqual((rc, lines[0]), (0, want), last)
+            self.assertEqual(self.hub("tickets", news, now="2026-12-03T19:00:00Z")[1][0], want, last)
 
     def test_the_query_says_where_the_changelog_goes(self):
         pf, f = self.env.state / "preflight.json", f"fields: {hub.TICKET_FIELDS}"
