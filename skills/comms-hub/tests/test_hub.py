@@ -113,6 +113,11 @@ Mutations (run.py --mutate applies each and expects this file to fail):
   deep-call-crashes-baseline: hub.py: `                    call = call_usage(json.loads(line))
                 except (ValueError, RecursionError):` => `                    call = call_usage(json.loads(line))
                 except ValueError:`
+  tick-deep-crashes: hub.py: `                except (ValueError, RecursionError):   # a row too deep to parse skips itself` => `                except ValueError:`
+  tick-row-shape-unchecked: hub.py: `                if not isinstance(d, dict):
+                    continue
+                m = d.get("message")` => `                m = d.get("message")`
+  tick-text-type-unchecked: hub.py: ` and isinstance(b.get("text"), str))` => `)`
   context-dropped-after-boundary: hub.py: `nothing has run since the latest", context]` => `nothing has run since the latest"]`
   baseline-of-the-first-compaction: hub.py: `count, base, when, after = count + 1, None, d.get("timestamp") or "", True` => `count, base, when, after = count + 1, base, when or d.get("timestamp") or "", base is None`
   subagent-transcript-counts: hub.py: `root.glob("*/*.jsonl")` => `root.glob("**/*.jsonl")`
@@ -893,6 +898,29 @@ class Compaction(unittest.TestCase):
             old, new = self.transcripts(env.dir)
             self.assertEqual(hub.tick_transcript(env.dir / "projects"), new)
             self.assertIsNone(hub.tick_transcript(env.dir / "projects", days=0))
+
+    def test_a_row_the_finder_cannot_read_skips_itself(self):
+        # Each row holds the prompt and "user", so it reaches json.loads: one too deep
+        # to parse, one that is not an object, one whose text is not a string. The
+        # tick after them is still found.
+        import json as _json
+        real_loads = _json.loads
+
+        def loads(s, *a, **kw):   # as in the Compaction test: the same row on every interpreter
+            if isinstance(s, str) and "[" * 1000 in s:
+                raise RecursionError("maximum recursion depth exceeded while decoding a JSON array")
+            return real_loads(s, *a, **kw)
+        deep = "[" * 100_000 + "]" * 100_000
+        with Env() as env, mock.patch.object(hub.json, "loads", loads):
+            p = env.dir / "projects" / "proj" / "s.jsonl"
+            p.parent.mkdir(parents=True)
+            tick = {"type": "user", "message": {"role": "user", "content": "comms-hub tick"}}
+            p.write_text('{"type": "user", "note": "comms-hub tick", "x": ' + deep + "}\n"
+                         + '["comms-hub tick", "user"]\n'
+                         + _json.dumps({"type": "user", "message": {"content": [
+                             {"type": "text", "text": 5}, {"type": "text", "text": "comms-hub tick"}]}}) + "\n"
+                         + _json.dumps(tick) + "\n")
+            self.assertEqual(hub.tick_transcript(env.dir / "projects"), p)
 
     def test_the_latest_compaction_sets_the_baseline(self):
         with Env() as env:
