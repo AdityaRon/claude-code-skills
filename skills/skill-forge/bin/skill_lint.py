@@ -301,10 +301,14 @@ def call_name(node: ast.Call) -> str:
 
 # Output that bypasses mask.emit. call_name keeps two dots at most, so
 # sys.stdout.buffer.write read as "write"; these are matched on the full name.
-RAW_OUTPUT = {"print", "sys.stdout.write", "sys.stderr.write", "stdout.write", "stderr.write", "sys.stdout.writelines",
-              "sys.stderr.writelines", "sys.stdout.buffer.write", "sys.stderr.buffer.write", "os.write", "os.writev",
-              "os.system"}
+RAW_OUTPUT = {"print", "sys.stdout.write", "sys.stderr.write", "stdout.write", "stderr.write",
+              "sys.stdout.writelines", "sys.stderr.writelines",
+              "sys.stdout.buffer.write", "sys.stderr.buffer.write",
+              "sys.stdout.buffer.writelines", "sys.stderr.buffer.writelines",
+              "os.write", "os.writev", "os.system"}
 SPAWNS = {"subprocess.run", "subprocess.call", "subprocess.check_call", "subprocess.Popen"}
+# stdout= one of these is the terminal still.
+INHERITED = {"None", "sys.stdout", "sys.stderr", "sys.__stdout__", "sys.__stderr__"}
 
 
 def full_name(node: ast.Call) -> str:
@@ -316,16 +320,18 @@ def full_name(node: ast.Call) -> str:
 
 def raw_output(node: ast.Call) -> bool:
     """A call that writes to the terminal without the masker: a print, a write to
-    fd 1 or 2, or a child process that inherits stdout (no capture_output=True or
-    stdout= given; a **kwargs call is not judged)."""
+    fd 1 or 2, or a child process that inherits stdout (no capture_output=True,
+    and no stdout= or one naming the terminal; a **kwargs call is not judged)."""
     name = full_name(node)
     if name in RAW_OUTPUT:
         return True
     if name not in SPAWNS or any(k.arg is None for k in node.keywords):
         return False
     kw = {k.arg: k.value for k in node.keywords}
+    if "stdout" in kw:
+        return ast.unparse(kw["stdout"]) in INHERITED
     cap = kw.get("capture_output")
-    return "stdout" not in kw and not (isinstance(cap, ast.Constant) and cap.value is True)
+    return not (isinstance(cap, ast.Constant) and cap.value is True)
 
 
 # ---- the checks ---------------------------------------------------------------
