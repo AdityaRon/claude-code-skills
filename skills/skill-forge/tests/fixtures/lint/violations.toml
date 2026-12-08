@@ -91,6 +91,27 @@ new = '''        print(r)'''
 
 [[violation]]
 check = "C7"
+why = "a write to fd 1 that skips the masker"
+file = "bin/engine.py"
+old = '''        emit(r)'''
+new = '''        os.write(1, (r + "\\n").encode())'''
+
+[[violation]]
+check = "C7"
+why = "a binary stdout write that skips the masker"
+file = "bin/engine.py"
+old = '''        emit(r)'''
+new = '''        sys.stdout.buffer.write(r.encode())'''
+
+[[violation]]
+check = "C7"
+why = "a child process that prints to the terminal unmasked"
+file = "bin/engine.py"
+old = '''        emit(r)'''
+new = '''        subprocess.run(["echo", r])'''
+
+[[violation]]
+check = "C7"
 why = "no test plants a pattern for the masker"
 file = "tests/test_engine.py"
 old = '''def test_mask_planted_tenant(self):'''

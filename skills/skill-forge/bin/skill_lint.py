@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Check a skill folder against skill-forge's ten conventions.
 
-  skill_lint.py SKILL_DIR [SKILL_DIR ...]   one block per skill; exit 1 when any check FAILs
+  skill_lint.py SKILL_DIR [SKILL_DIR ...]   one block per skill; exit 1 when any check FAILs,
+                                            2 when no argument was a skill folder
   skill_lint.py --json SKILL_DIR ...        the same, as JSON
   skill_lint.py --no-exec SKILL_DIR         do not run the skill's SQL --self-test (C2 is SKIP)
   skill_lint.py --budget N SKILL_DIR        SKILL.md line budget (default: line_budget in the
@@ -54,7 +55,7 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from heredocs import SHELL_CMD, Heredocs  # noqa: E402
-from mask import config_path, emit, header, read_toml  # noqa: E402
+from mask import EXIT_ABSENT, config_path, emit, header, read_toml  # noqa: E402
 
 # Copied into a skill by forge.py draft, each with the test copied beside it (None: no test).
 VENDORED = {"mask.py": "test_mask.py", "sqlguard.py": "test_sqlguard.py", "access.py": "test_access.py", "python.sh": None}
@@ -298,6 +299,35 @@ def call_name(node: ast.Call) -> str:
     return ""
 
 
+# Output that bypasses mask.emit. call_name keeps two dots at most, so
+# sys.stdout.buffer.write read as "write"; these are matched on the full name.
+RAW_OUTPUT = {"print", "sys.stdout.write", "sys.stderr.write", "stdout.write", "stderr.write", "sys.stdout.writelines",
+              "sys.stderr.writelines", "sys.stdout.buffer.write", "sys.stderr.buffer.write", "os.write", "os.writev",
+              "os.system"}
+SPAWNS = {"subprocess.run", "subprocess.call", "subprocess.check_call", "subprocess.Popen"}
+
+
+def full_name(node: ast.Call) -> str:
+    try:
+        return ast.unparse(node.func)
+    except Exception:   # an AST unparse cannot rebuild: not one of the names above
+        return ""
+
+
+def raw_output(node: ast.Call) -> bool:
+    """A call that writes to the terminal without the masker: a print, a write to
+    fd 1 or 2, or a child process that inherits stdout (no capture_output=True or
+    stdout= given; a **kwargs call is not judged)."""
+    name = full_name(node)
+    if name in RAW_OUTPUT:
+        return True
+    if name not in SPAWNS or any(k.arg is None for k in node.keywords):
+        return False
+    kw = {k.arg: k.value for k in node.keywords}
+    cap = kw.get("capture_output")
+    return "stdout" not in kw and not (isinstance(cap, ast.Constant) and cap.value is True)
+
+
 # ---- the checks ---------------------------------------------------------------
 
 def has_apply(name: str, src: str) -> bool:
@@ -322,7 +352,9 @@ def check_readonly(sk: Skill, opts) -> Result:
     bad = [f"{n} writes ({w}) with no --apply" for n, w in writers.items() if not has_apply(n, sk.scripts[n])]
     if not has_test(sk, r"dry_run|without_apply|default_is_dry"):
         bad.append("no test of the default (dry-run) path: name one test_..._dry_run_...")
-    return Result("FAIL", "; ".join(bad)) if bad else Result("PASS", f"--apply gates the writes in {', '.join(writers)}")
+    return Result("FAIL", "; ".join(bad)) if bad else Result(
+        "PASS", f"an --apply flag is named in {', '.join(writers)}, and a dry-run test exists (whether each write sits "
+                "behind the flag is not traced; the dry-run test is what shows it)")
 
 
 def check_sql_layers(sk: Skill, opts) -> Result:
@@ -419,7 +451,7 @@ def check_masker(sk: Skill, opts) -> Result:
             if not SH_MASKED.search(shell_code(src, e)):
                 bad.append(f"{e} prints without the masker: no line pipes its output through the skill's mask.py --filter")
             continue
-        raw = [c.lineno for c in calls(src) if call_name(c) in ("print", "sys.stdout.write", "sys.stderr.write", "stdout.write", "stderr.write")]
+        raw = [c.lineno for c in calls(src) if raw_output(c)]
         if raw:
             bad.append(f"{e} prints around the masker (line {', '.join(map(str, raw[:5]))})")
         if not re.search(r"^\s*(?:from mask import|import mask\b)", src, re.M) or not any(call_name(c).split(".")[-1] == "emit" for c in calls(src)):
@@ -736,6 +768,9 @@ def main(argv=None) -> int:
             continue
         r = report(root, a.budget, a.no_exec)
         out[str(root)] = {**r, "checks": {k: vars(v) for k, v in r["checks"].items()}}
+    if not out:   # every argument skipped: exit 0 read as a clean lint of nothing
+        emit("skill_lint: nothing linted (no argument was a skill folder)", err=True)
+        return EXIT_ABSENT
     failed = sum(r["verdict"] == "FAIL" for r in out.values())
     if a.json:
         emit(json.dumps(out, indent=2))

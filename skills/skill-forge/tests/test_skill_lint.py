@@ -60,6 +60,10 @@ Mutations that must turn this file red (deleting any check must be seen):
   unread-unlisted: skill_lint.py: `sk.unread.append(rel.as_posix())` => `pass`
   warn-hidden: skill_lint.py: `if verdict == "PASS" and all(statuses.get(c) == "N/A" for c in ENGINE_CHECKS):` => `if False:`
   nondir-not-skipped: skill_lint.py: `if not root.is_dir():` => `if False:`
+  nothing-linted-passes: skill_lint.py: `    if not out:` => `    if False:`
+  raw-output-unread: skill_lint.py: `    if name in RAW_OUTPUT:` => `    if name == "print":`
+  spawn-unjudged: skill_lint.py: `return "stdout" not in kw and not (isinstance(cap, ast.Constant) and cap.value is True)` => `return False`
+  spawn-capture-ignored: skill_lint.py: `return "stdout" not in kw and not (isinstance(cap, ast.Constant) and cap.value is True)` => `return True`
   parse-warnings-echoed: skill_lint.py: `warnings.filterwarnings("ignore", message=".*invalid escape sequence")` => `pass`
   verb-anywhere: skill_lint.py: `_KFLAGS + r"\\s+(?:apply|` => `r"[^\\n|;&]*?\\s(?:apply|`
   curl-body-unseen: skill_lint.py: `(?:-d|-F|-T|--data(?:-raw|-binary|-urlencode|-ascii)?` => `(?:--nodata(?:-x)?`
@@ -616,6 +620,12 @@ class CliTest(unittest.TestCase):
         self.assertEqual(rc, 0, out + err)
         self.assertEqual(err.strip().splitlines(), [f"skill_lint: {root / 'SKILL.md'} is not a directory, skipped"])
         self.assertIn(f"{root}: PASS (0 FAIL, 0 WAIVED, 0 N/A)", out)
+
+    def test_nothing_linted_is_not_a_pass(self):
+        # Every argument skipped once exited 0 with rows: 0, which reads as a clean lint.
+        rc, out, err = self.main("/no/such/skill")
+        self.assertEqual(rc, skill_lint.EXIT_ABSENT, out + err)
+        self.assertIn("nothing linted", err)
 
     def test_json_carries_the_verdict_and_na_count(self):
         with Workdir() as root:
