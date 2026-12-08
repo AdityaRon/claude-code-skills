@@ -69,7 +69,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Compile every Python file
-        # No git in the image, so no `git ls-files`: a checkout holds only tracked files.
+        # No git in the image, so no `git ls-files`: a checkout holds only tracked files
+        # (the .git exclusion is for a checkout that does have one). With no files xargs
+        # still runs py_compile once and it exits 0, so the count must be above zero.
         run: |
           python3 -c 'import sys; print(sys.version); assert sys.version_info[:2] == (3, 9)'
+          n=$(find . -name '*.py' -not -path './.git/*' | wc -l)
+          echo "$n Python files"
+          test "$n" -gt 0
           find . -name '*.py' -not -path './.git/*' -print0 | xargs -0 python3 -m py_compile
