@@ -38,6 +38,8 @@ Mutations that must turn this file red (deleting any check must be seen):
   c10-warn-names-judged: skill_lint.py: `outside = [r for r in skill_md_refs(sk)[1] if installed_ref(r) not in named]` => `outside = skill_md_refs(sk)[1]`
   stale-waiver-kept: skill_lint.py: `elif r.status != "FAIL":` => `elif False:`
   reasonless-waiver-kept: skill_lint.py: `elif not reason:` => `elif False:`
+  no-exec-runs-git: skill_lint.py: `repo = None if opts.no_exec else find_harness(sk.root)` => `repo = find_harness(sk.root)`
+  no-exec-follows-links: skill_lint.py: `hit = next((root.joinpath(*parts[:i]) for i in range(1, len(parts) + 1) if root.joinpath(*parts[:i]).is_symlink()), None)` => `hit = None`
   selftest-not-run: skill_lint.py: `if rc != 0:` => `if False:`
   budget-ignored: skill_lint.py: `if lines > budget:` => `if False:`
   url-password-missed: skill_lint.py: `{3,}@")),` => `{3,}@NEVER")),`
@@ -286,6 +288,36 @@ class RuleTest(unittest.TestCase):
     def test_no_exec_skips_the_self_test(self):
         with Workdir() as root:
             self.assertEqual(skill_lint.lint(root, no_exec=True)["C2"].status, "SKIP")
+
+    def test_no_exec_starts_no_process(self):
+        """--no-exec is for someone else's folder: no git in it, no --self-test. SKILL.md names a
+        ~/.claude script that forge.toml uses also lists, the one path to find_harness."""
+        with Workdir() as root, home("memory-verify.sh"):
+            md = root / "SKILL.md"
+            md.write_text(md.read_text() + "\nRun `bash ~/.claude/memory-verify.sh`.\n")
+            uses(root, '["~/.claude/memory-verify.sh"]')
+            with mock.patch.object(skill_lint.subprocess, "run", side_effect=AssertionError("a process started")) as run:
+                r = skill_lint.report(root, no_exec=True)
+        self.assertEqual(run.call_count, 0)
+        self.assertEqual((r["checks"]["C10"].status, r["checks"]["C2"].status), ("PASS", "SKIP"), r["checks"]["C10"].detail)
+
+    def test_no_exec_reads_through_no_link(self):
+        marker = "canary" + "_7f3e"
+        with Workdir() as root:
+            m = root / "forge.toml"   # C1 quotes the matched write: let it match the table name
+            m.write_text(m.read_text().replace(r"update\s+flags\s+set", r"update\s+\w+\s+set"))
+            outside = root.parent / "outside.py"
+            outside.write_text(f'Q = "update {marker} set x = 1"\n')
+            os.symlink(str(outside), root / "bin" / "x.py")
+            followed = skill_lint.report(root)   # without --no-exec the linked file is read, and its text shows
+            r = skill_lint.report(root, no_exec=True)
+            out = io.StringIO()
+            with redirect_stdout(out):
+                skill_lint.main(["--no-exec", str(root)])
+        self.assertIn(marker, followed["checks"]["C1"].detail)
+        self.assertNotIn(marker, " ".join(c.detail for c in r["checks"].values()) + out.getvalue())
+        self.assertEqual(r["links"], ["bin/x.py"])
+        self.assertIn("  not read (a link): bin/x.py", out.getvalue().splitlines())
 
     def test_a_prose_only_skill_is_na_not_fail(self):
         with Workdir() as root:
