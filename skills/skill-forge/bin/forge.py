@@ -480,7 +480,8 @@ def compare(draft_dir: Path, existing: Path, run: str | None = None, run_existin
         emit(f"NOT COMPARED: exit {rc_d} | {rc_e}; an engine that errs, needs a login or refuses gave no answer "
              "to compare (its stderr says why)")
         return EXIT_PARTIAL
-    if not n_d and not n_e:   # SAME on no numbers matched any two answers in words
+    # SAME on no numbers matched any two answers in words. Different exits are DIFFERENT below.
+    if not n_d and not n_e and rc_d == rc_e:
         emit(f"NOT COMPARED: exit {rc_d} | {rc_e}; neither body holds a number, so there was nothing to match: "
              "read both answers")
         return EXIT_PARTIAL
