@@ -17,6 +17,8 @@ Mutations that must turn this file red:
   encoded-path-kept: discover.py: `URL_PATH = re.compile(r"[A-Za-z0-9._~/-]*")` => `URL_PATH = re.compile(r".*")`
   env-path-kept: discover.py: `"".join(p[:2])` => `"".join(p)`
   scp-first-at: discover.py: `SCP_ORIGIN = re.compile(r"(?:.*@)?` => `SCP_ORIGIN = re.compile(r"(?:[^@]*@)?`
+  tilde-always-a-path: discover.py: `(o.startswith("~") and ":" not in o.split("/", 1)[0])` => `o.startswith("~")`
+  scp-no-ipv6: discover.py: `|\\[[0-9A-Fa-f:.]+\\]):(.*)"` => `):(.*)"`
   scp-path-unchecked: discover.py: `(":" + path if URL_PATH.fullmatch(path) else "")` => `":" + path`
   scp-key-with-user: discover.py: `else ""), host + ":" + path` => `else ""), o`
   origin-grouped-shortened: discover.py: `groups.setdefault(key or str(repo), (shown, []))` => `groups.setdefault(shown or str(repo), (shown, []))`
@@ -256,7 +258,10 @@ class ByOriginTest(unittest.TestCase):
                    # scp-style: a password holding an @ or a /, a user, none; an encoded path.
                    "e": "u:p" + AT + "ss" + AT + "h.test:o/f.git", "f": "git" + AT + "h.test:o/f.git",
                    "g": "u:p/" + "ss" + AT + "h.test:o/r.git", "h": "h.test:o/r.git",
-                   "i": "h.test:o/x%3D" + "k9.git", "j": "/srv/git/l.git", "k": "tk" + AT + "dir"}
+                   "i": "h.test:o/x%3D" + "k9.git", "j": "/srv/git/l.git", "k": "tk" + AT + "dir",
+                   # ~ is a path only with no : before its first /; an IPv6 host; : [ ] in a password.
+                   "l": "~u:" + "tk" + AT + "h.test:o/m.git", "m": "git" + AT + "[::1]:o/n.git",
+                   "n": "u:" + "tk[:]" + AT + "h.test:o/p.git", "o": "~/x" + AT + "y"}
         with tempfile.TemporaryDirectory() as d:
             clones = []
             for name in origins:
@@ -266,9 +271,10 @@ class ByOriginTest(unittest.TestCase):
                 groups = discover.by_origin(clones)
         shown = sorted((o, len(members)) for o, _, members in groups)
         # Two repos whose paths are not shown stay two; one origin with and without a user is one.
-        self.assertEqual(shown, [("", 1), ("/srv/git/l.git", 1), ("h.test", 1), ("h.test:o/f.git", 2),
+        self.assertEqual(shown, [("", 1), ("/srv/git/l.git", 1), ("[::1]:o/n.git", 1), ("h.test", 1),
+                                 ("h.test:o/f.git", 2), ("h.test:o/m.git", 1), ("h.test:o/p.git", 1),
                                  ("h.test:o/r.git", 2), ("https://h.test", 1), ("https://h.test", 1),
-                                 ("https://h.test/o/e.git", 2)])
+                                 ("https://h.test/o/e.git", 2), ("~/x" + AT + "y", 1)])
         for leak in ("ss", "tk", "k9"):
             self.assertFalse([o for o, _ in shown if leak in o], leak)
 

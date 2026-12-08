@@ -599,8 +599,8 @@ def origin_parts(o: str) -> tuple[str, str]:
     if "://" in o:
         shown = sanitize_url(o) or ""
         return shown, (re.sub(r"^([^:/?#]+://)[^/?#]*@", r"\1", o) if shown else "")
-    if o.startswith(("/", "./", "../", "~")):
-        return o, o   # a path on disk
+    if o.startswith(("/", "./", "../")) or (o.startswith("~") and ":" not in o.split("/", 1)[0]):
+        return o, o   # a path on disk: git reads a : before the first / as host:path
     m = SCP_ORIGIN.fullmatch(o)
     if not m:
         return "", ""
