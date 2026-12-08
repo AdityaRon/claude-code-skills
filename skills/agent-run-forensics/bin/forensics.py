@@ -15,8 +15,10 @@ subagents' included, in time order), then four sections, each split into
 recorded (what the transcript holds) and inferred (every line names its rule):
 
   1. files edited: recorded from the filePath of edit results without an error;
-     inferred (shell-write) from sed -i, >, tee, mv, rm, git checkout --, git apply
-  2. commands run, as shapes (the program and its subcommand, never arguments)
+     inferred (shell-write) from sed -i, >, tee, mv, rm, cp, git checkout --,
+     git restore, git apply; a command the splitter cannot read is named, not read
+  2. commands run, as shapes (the program and one more word, its subcommand or a
+     target such as make's; never the rest)
   3. test runs (--test-cmd): FAILED (is_error and "Exit code N"); NO ERROR
      RECORDED, never "passed", since a transcript keeps no exit code for a
      success; MASKED (pipeline-last-status), with the runner's own summary line
@@ -288,7 +290,8 @@ def shell_string(seg: Seg) -> str | None:
 
 
 def seg_shape(seg: Seg) -> str:
-    """The program's base name and its subcommand, module or script name; never an argument."""
+    """The program's base name and one more word: its subcommand, module, script or
+    target name (make deploy). Never the rest of the arguments."""
     argv = seg.argv()
     if not argv:
         return "(redirection)" if seg.redirs else "(empty)"
@@ -388,6 +391,15 @@ def sed_files(rest: list) -> list:
     return files if by_flag else files[1:]
 
 
+# Control, line-break and bidi characters. Transcript text (a file name, a version) is
+# data: escaped, it cannot start a report line of its own or reorder one.
+UNSAFE = re.compile("[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff]")
+
+
+def safe(line: str) -> str:
+    return UNSAFE.sub(lambda m: f"\\x{ord(m.group()):02x}" if ord(m.group()) < 0x100 else f"\\u{ord(m.group()):04x}", line)
+
+
 def shell_writes(p: Parsed) -> list:
     """(path, via) for each file a readable command looks like it writes: inferred, never recorded."""
     out = []
@@ -401,6 +413,11 @@ def shell_writes(p: Parsed) -> list:
         prog, rest = argv[0].rsplit("/", 1)[-1], argv[1:]
         if prog in ("tee", "mv", "rm"):
             out += [(w, prog) for w in rest if not w.startswith("-")]
+        elif prog in ("cp", "install"):
+            dest = [w for w in rest if not w.startswith("-")][-1:]
+            out += [(w, prog) for w in dest]
+        elif prog == "git" and first_arg(rest) == "restore":
+            out += [(w, "git restore") for w in rest[rest.index("restore") + 1:] if not w.startswith("-")]
         elif prog == "sed" and any(w.startswith("--in-place") or re.match(r"-[A-Za-z]*i", w) for w in rest):
             out += [(w, "sed -i") for w in sed_files(rest)]
         elif prog == "git" and first_arg(rest) == "checkout" and "--" in rest:
@@ -637,7 +654,8 @@ def analyse(s: Session, rx) -> dict:
         answered += c.block is not None
         if c.tool != "Bash":
             kind, path = edit_outcome(c)
-            row.update(target=path or str(c.inp.get("file_path") or c.inp.get("notebook_path") or "?"),
+            named = next((v for v in (c.inp.get("file_path"), c.inp.get("notebook_path")) if isinstance(v, str) and v), "?")
+            row.update(target=path or named,
                        result="no error" if kind == "edited" else kind)
             if kind == "edited":
                 edits.append({"step": c.step, "path": path, "agent": c.agent})
@@ -697,13 +715,17 @@ def analyse(s: Session, rx) -> dict:
                          "not_edits": not_edits, "not_split": not_split},
         "commands": {"recorded": sorted(shapes.values(), key=lambda r: (-r["runs"], r["shape"])), "inferred": []},
         "test_runs": {"recorded": [{k: v for k, v in r.items() if k != "verdict"} for r in runs], "inferred": inf_runs},
-        "stale": stale(runs, edits, writes, inf_runs),
+        "stale": stale(runs, edits, writes, inf_runs, not_split),
         "_unrecognised": unrecognised,
         "_answered": answered,
     }
 
 
-def stale(runs: list, edits: list, writes: list, inf_runs: list = ()) -> dict:
+def plural(n: int, word: str) -> str:
+    return f"{n} {word}" + ("" if n == 1 else "s")
+
+
+def stale(runs: list, edits: list, writes: list, inf_runs: list = (), unread: list = ()) -> dict:
     """Edits after the last clean run: no error recorded and a status that is the test's own.
     With none, an agent's usual `pytest | tail` included, the last masked run whose own
     summary says pass anchors an inferred list instead (runner-summary)."""
@@ -713,8 +735,19 @@ def stale(runs: list, edits: list, writes: list, inf_runs: list = ()) -> dict:
     if runs[-1]["verdict"] == "FAILED":
         return dict(out, note=f"the last test run failed: step {runs[-1]['step']}")
     clean = [r for r in runs if r["verdict"] == NO_ERROR]
+    said = {r["step"]: r["verdict"] for r in inf_runs if r["rule"] == "runner-summary"}
+
+    def after(m: int, label: str = "later runs") -> str:   # what the lists cannot hold: later runs, unread commands
+        text, later = "", [f"{r['step']}" + (f" ({said[r['step']]})" if said.get(r["step"]) in ("pass", "fail") else "")
+                           for r in runs if r["step"] > m]
+        if later:
+            text += f"; {label}: steps {', '.join(later)}"
+        skipped = [str(s) for s in unread if s > m]
+        if skipped:
+            text += (f"; {plural(len(skipped), 'command')} after it could not be read, so a write in "
+                     f"{'it is' if len(skipped) == 1 else 'them is'} not listed: steps {', '.join(skipped)}")
+        return text
     if not clean:
-        said = {r["step"]: r["verdict"] for r in inf_runs if r["rule"] == "runner-summary"}
         passed = [r["step"] for r in runs if r["verdict"] == "MASKED" and said.get(r["step"]) == "pass"]
         if not passed:
             return dict(out, note="no clean test run: none has no error recorded and a status that is its own")
@@ -722,19 +755,15 @@ def stale(runs: list, edits: list, writes: list, inf_runs: list = ()) -> dict:
         inferred = ([dict(e, rule="runner-summary", via="an edit after it") for e in edits if e["step"] > m]
                     + [dict(w, rule="shell-write") for w in writes if w["step"] > m])
         note = (f"no clean test run recorded; inferred (runner-summary): step {m}'s own summary says pass, "
-                + (f"and {len(inferred)} edits follow it: STALE" if inferred else "and no edit follows it"))
-        later = [str(r["step"]) for r in runs if r["step"] > m]
-        if later:
-            note += f"; later runs: steps {', '.join(later)}"
+                + (f"and {plural(len(inferred), 'edit')} follow it: STALE" if inferred
+                   else "and no edit or write it recognises follows it") + after(m))
         return dict(out, inferred=inferred, inferred_anchor=m, note=note)
     m = clean[-1]["step"]
     recorded = [e for e in edits if e["step"] > m]
     inferred = [dict(w, rule="shell-write") for w in writes if w["step"] > m]
-    later = [str(r["step"]) for r in runs if r["step"] > m]
     note = (f"STALE: {len(recorded)} recorded and {len(inferred)} inferred edits after step {m}, the last clean run"
-            if recorded or inferred else f"no edit after step {m}, the last clean run")
-    if later:
-        note += f"; later runs not clean: steps {', '.join(later)}"
+            if recorded or inferred else f"no recorded edit and no write it recognises after step {m}, the last clean run")
+    note += after(m, "later runs not clean")
     return dict(out, last_clean_run=m, recorded=recorded, inferred=inferred, note=note)
 
 
@@ -760,7 +789,9 @@ def provenance(s: Session, command: list, partial: str | None) -> dict:
 
 
 def header_lines(pv: dict) -> list:
-    lines = [header(pv["target"], pv["window"], pv["command"], pv["rows"], pv["partial"])]
+    # Fields escaped first, so the header's own line breaks are the only ones.
+    lines = header(safe(pv["target"]), pv["window"], safe(pv["command"]), pv["rows"],
+                   safe(pv["partial"]) if pv["partial"] else None).split("\n")
     v = ", ".join(pv["versions"]) or "none recorded"
     lines.append(f"# version: {v} (tested through {pv['tested_through']})"
                  + ("; newer than tested, so the format may have changed" if pv["newer_than_tested"] else ""))
@@ -864,7 +895,7 @@ def stop(a, command: list, verdict: str, why: str, code: int) -> int:
         emit(json.dumps({"provenance": {"command": shlex.join(command)}, "verdict": verdict, "why": why}, indent=1))
     else:
         emit(header("transcript " + (a.transcript or f"session {a.session}"), "n/a: no transcript read", command, rows=verdict))
-        emit(f"{verdict}: {why}")
+        emit(safe(f"{verdict}: {why}"))
     return code
 
 
@@ -879,6 +910,8 @@ def do_report(a, command: list) -> int:
         check_target(s, a)
     except Absent as e:
         return stop(a, command, "ABSENT", str(e), EXIT_ABSENT)
+    except OSError as e:   # a file that is there but cannot be read: nothing was read
+        return stop(a, command, "ABSENT", f"the transcript cannot be read: {e.strerror or e}", EXIT_ABSENT)
     except Refused as e:
         return stop(a, command, "REFUSED", str(e), EXIT_REFUSED)
     doc = analyse(s, rx)
@@ -895,14 +928,14 @@ def do_report(a, command: list) -> int:
             emit(json.dumps({"provenance": doc["provenance"], "verdict": "VOID"}, indent=1))
         else:
             for ln in header_lines(doc["provenance"]):
-                emit(ln)
+                emit(safe(ln))
             emit(f"VOID: no result in this transcript has a shape this reads (tested through {TESTED_THROUGH}), so no section is printed")
         return EXIT_PARTIAL
     if a.json:
         emit(json.dumps(doc, indent=1))
     else:
         for ln in render(doc):
-            emit(ln)
+            emit(safe(ln))
     return EXIT_PARTIAL if partial else EXIT_OK
 
 
@@ -921,7 +954,11 @@ def edge_stamp(lines) -> datetime | None:
 def do_list(a, command: list) -> int:
     root = projects_dir(a.projects)
     now = datetime.now(timezone.utc)
-    since = now - parse_duration(a.since)
+    try:
+        since = now - parse_duration(a.since)
+    except ValueError:
+        emit(f"--since {a.since!r} is not a duration such as 7d or 12h", err=True)
+        return EXIT_USAGE
     window = Window(since, now, bounds="file written in [start, end]")
     target = f"transcripts in {root}" + (f" with a record whose cwd is {a.cwd}" if a.cwd else "")
     if not root.is_dir():
@@ -950,7 +987,7 @@ def do_list(a, command: list) -> int:
                 partial=f"{unreadable} files unreadable" if unreadable else None))
     emit("session  first  last  records  live  project")
     for _, sid, first, last, n, live, project in rows:
-        emit(f"{sid}  {iso(first) if first else '?'}  {iso(last) if last else '?'}  {n}  {live}  {project}")
+        emit(safe(f"{sid}  {iso(first) if first else '?'}  {iso(last) if last else '?'}  {n}  {live}  {project}"))
     return EXIT_PARTIAL if unreadable else EXIT_OK
 
 

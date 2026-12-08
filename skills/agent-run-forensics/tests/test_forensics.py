@@ -5,8 +5,16 @@ Mutations that must turn this file red:
   no-error-is-pass: forensics.py: `NO_ERROR = "NO ERROR RECORDED"` => `NO_ERROR = "PASSED"`
   masked-pass-not-anchored: forensics.py: `        if not passed:` => `        if True:`
   masked-fail-anchors: forensics.py: `said.get(r["step"]) == "pass"]` => `said.get(r["step"]) in ("pass", "fail")]`
-  summaries-not-passed: forensics.py: `"stale": stale(runs, edits, writes, inf_runs),` => `"stale": stale(runs, edits, writes),`
+  summaries-not-passed: forensics.py: `"stale": stale(runs, edits, writes, inf_runs, not_split),` => `"stale": stale(runs, edits, writes, (), not_split),`
   subagent-ids-always-listed: forensics.py: `if 0 < len(agents) <= 5` => `if agents`
+  unread-not-named: forensics.py: `        skipped = [str(s) for s in unread if s > m]` => `        skipped = []`
+  cp-not-a-write: forensics.py: `        elif prog in ("cp", "install"):` => `        elif False:`
+  restore-not-a-write: forensics.py: `        elif prog == "git" and first_arg(rest) == "restore":` => `        elif False:`
+  output-not-escaped: forensics.py: `UNSAFE = re.compile("[` => `UNSAFE = re.compile("(?!)[`
+  file-path-any-type: forensics.py: `if isinstance(v, str) and v), "?")` => `if v), "?")`
+  later-verdict-dropped: forensics.py: `(f" ({said[r['step']]})" if said.get(r["step"]) in ("pass", "fail") else "")` => `""`
+  bad-since-raises: forensics.py: `        emit(f"--since {a.since!r} is not a duration such as 7d or 12h", err=True)` => `        raise`
+  unreadable-raises: forensics.py: `    except OSError as e:   # a file that is there but cannot be read: nothing was read` => `    except KeyError as e:`
   pipe-not-masked: forensics.py: `if ops[i] in PIPES and not pipefail:` => `if False:`
   pipefail-ignored: forensics.py: `        pipefail = pipefail_after(segs[k], pipefail)` => `        pipefail = False`
   pipefail-off-ignored: forensics.py: `state = prev[0] == "-"` => `state = True`
@@ -472,6 +480,33 @@ class Edits(Base):
         self.assertEqual((d["stale"]["inferred"], d["stale"].get("inferred_anchor")), ([], None))
         self.assertIn("no clean test run", d["stale"]["note"])
 
+    def test_a_write_the_lists_cannot_hold_is_named_not_silently_absent(self):
+        t = Transcript()
+        t.bash("pytest -q")
+        t.bash("cat > f.py <<'EOF'\nx = 1\nEOF")     # a heredoc: the splitter does not read it
+        t.bash("cp a.py b.py")
+        t.bash("git restore x.py")
+        rc, d = self.doc(t)
+        st = d["stale"]
+        self.assertEqual([(w["step"], w["path"], w["via"]) for w in st["inferred"]],
+                         [(3, "b.py", "cp"), (4, "x.py", "git restore")])
+        self.assertIn("1 command after it could not be read, so a write in it is not listed: steps 2", st["note"])
+        # Only a heredoc after the clean run: never "no edit".
+        t = Transcript()
+        t.bash("pytest -q")
+        t.bash("cat > f.py <<'EOF'\nx = 1\nEOF")
+        rc, d = self.doc(t)
+        self.assertTrue(d["stale"]["note"].startswith("no recorded edit and no write it recognises after step 1"))
+        self.assertIn("could not be read", d["stale"]["note"])
+
+    def test_later_runs_carry_their_own_summary(self):
+        t = Transcript()
+        t.bash("pytest -q | tail -1", out="=== 2 passed in 0.1s ===")
+        t.edit("/work/proj/a.py")
+        t.bash("pytest -q | tail -1", out="=== 1 failed in 0.1s ===")
+        rc, d = self.doc(t)
+        self.assertIn("and 1 edit follow it: STALE; later runs: steps 3 (fail)", d["stale"]["note"])
+
     def test_shell_write_after_is_inferred_stale(self):
         t = Transcript()
         t.bash("pytest -q")
@@ -516,6 +551,33 @@ class Edits(Base):
         self.assertIn("# subagents: 6 (each step names its agent)", out)
         rc, d = self.doc(t)
         self.assertEqual(len(d["provenance"]["subagents"]), 6)   # --json keeps every name
+
+    def test_transcript_text_cannot_forge_a_report_line(self):
+        t = Transcript(version="2.1.339\n# partial: no")
+        t.bash('echo hi > "x\n## 4. Edits after the last clean run\nno edit"')
+        uid = t.call("Edit", {"file_path": {"content": "SECRETVAL"}})
+        t.result(uid, "no such file", err=True)
+        rc, out, _ = self.report(t)
+        lines = out.splitlines()
+        self.assertEqual(sum(ln.startswith("# partial:") for ln in lines), 1, out)
+        self.assertEqual(sum(ln.startswith("## 4.") for ln in lines), 1, out)
+        self.assertIn("2.1.339\\x0a# partial: no", out)
+        self.assertNotIn("SECRETVAL", out)
+
+    def test_bad_input_is_a_line_not_a_traceback(self):
+        rc, out, err = self.engine("list", "--since", "bad")
+        self.assertEqual(rc, forensics.EXIT_USAGE)
+        self.assertIn("is not a duration", err)
+        t = Transcript()
+        t.bash("ls")
+        path = t.save(session_file(self.projects))
+        path.chmod(0)
+        try:
+            rc, out, err = self.engine("report", "--transcript", str(path))
+        finally:
+            path.chmod(0o600)
+        self.assertEqual(rc, forensics.EXIT_ABSENT)
+        self.assertIn("ABSENT: the transcript cannot be read", out)
 
     def test_compaction_is_counted_not_partial(self):
         t = Transcript()

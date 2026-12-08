@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # The agent-run-forensics skill's Python tests (skills/agent-run-forensics/tests),
 # against synthetic transcripts only, in doctor's tally format. python.sh picks a
-# 3.10+ with a TOML reader. The mutation run is separate (50 mutations of
-# forensics.py and 13 of mask.py, 10 s on an Apple M2, 2026-12-08):
+# 3.10+ with a TOML reader. The mutation run is separate (62 mutations of
+# forensics.py and 13 of mask.py, 2026-12-08):
 # skills/agent-run-forensics/tests/run.py --mutate
 set -u
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
