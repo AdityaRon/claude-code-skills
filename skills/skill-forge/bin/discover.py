@@ -32,12 +32,15 @@ What it reads, names only:
                  and skills they hold
 
 It never reads a secret value: no `docker inspect` (it prints env), no `kubectl
-config view --raw`, no value of an env var whose name looks secret, and a URL
-keeps only scheme, host, port and path. It never runs a write or a port-forward.
+config view --raw`, and no value of an env var whose name looks secret. Other
+env values are shown only under a name ending in URL, HOST, PORT, SITE, REGION
+and the like, and only as a URL with scheme, host, port and path, or as a bare
+host, port or region; anything else, MYSQL_PWD or a connection string, reads
+"set". It never runs a write or a port-forward.
 --probe-local touches only containers on this machine (Prometheus buildinfo;
 Postgres through `docker exec`, inside BEGIN READ ONLY). --probe-context lists
 cronjobs and services in one kube context, and a context matching prod_patterns
-needs --yes-prod or a yes typed at a terminal.
+(in any case) needs --yes-prod or a yes typed at a terminal.
 """
 from __future__ import annotations
 
@@ -151,6 +154,21 @@ ARCH_HINTS = [
     ("local-repro", r"(?i)docker run|\brepro\b|compose"),
 ]
 SECRET_NAME = re.compile(r"PASS|SECRET|TOKEN|KEY|CRED|AUTH|COOKIE|SESSION|PRIVATE|DSN|CERT", re.I)
+# A value is shown only under a name that says what it holds (PGHOST, X_URL,
+# DD_SITE), and only in that shape: a URL without its user, password, query or
+# fragment, or a bare host, port, site or region. Anything else is "set": a
+# password under a name with no secret word (MYSQL_PWD), or a connection string.
+SHOWN_NAME = re.compile(r"(?:_|^PG)(?:URLS?|URI|ENDPOINT|HOSTS?|HOSTNAME|HOSTADDR|ADDR|ADDRESS|PORT|SITE|REGION|ZONE"
+                        r"|BROKERS|SERVERS)$", re.I)
+# A host is a name or an [IPv6] address with a numeric port at most, so neither
+# `redis://:pw/0` nor `DB_HOST=h:pw` reads as one.
+_HOSTPORT = r"(?:[A-Za-z0-9][A-Za-z0-9.-]*|\[[0-9A-Fa-f:.]+\])(?::\d{1,5})?"
+HOST_LIST = re.compile(rf"{_HOSTPORT}(?:,{_HOSTPORT})*")
+URL_START = re.compile(r"(?:jdbc:)?[a-z][a-z0-9+.-]*://", re.I)
+URL_PATH = re.compile(r"[A-Za-z0-9._~/-]*")   # no %, = or +: an encoded ;password= is not a path
+# A git origin with no ://, scp-style [user@]host:path. The user runs to the last @
+# before the host, so a password holding an @ is dropped whole.
+SCP_ORIGIN = re.compile(r"(?:.*@)?([A-Za-z0-9][A-Za-z0-9.-]*|\[[0-9A-Fa-f:.]+\]):(.*)", re.S)
 MARKERS = [
     ("helm charts", ["Chart.yaml"]),
     ("kustomize", ["kustomization.yaml", "kustomization.yml"]),
@@ -201,14 +219,55 @@ def tilde(p: Path | str) -> str:
     return "~" + s[len(home):] if s == home or s.startswith(home + os.sep) else s
 
 
-def sanitize_url(value: str) -> str:
-    """Scheme, host, port and path; never the user:password, query or fragment."""
-    from urllib.parse import urlsplit
-    u = urlsplit(value)
-    host = u.hostname or ""
-    if u.port:
-        host += f":{u.port}"
-    return f"{u.scheme}://{host}{u.path}"
+def url_parts(value: str) -> tuple[str, str, str] | None:
+    """(scheme://, host, path), or None for a value this cannot read whole.
+
+    Never the user:password, query or fragment. The host is what follows the
+    last @ before the first / ? or #, a host list with numeric ports only; an @
+    after it means the password held a / ? or #, so nothing is shown. A jdbc:
+    prefix is kept. No urlsplit: its .port raised on h1:1,h2:2 and on a named
+    port. A path with %, = or + is dropped, the host kept."""
+    m = URL_START.match(value)
+    if not m:
+        return None
+    rest = value[m.end():]
+    cut = min((i for i in (rest.find(c) for c in "/?#") if i >= 0), default=len(rest))
+    authority, tail = rest[:cut], rest[cut:]
+    if "@" in tail:
+        return None
+    host = authority.rpartition("@")[2]
+    if not HOST_LIST.fullmatch(host):
+        return None
+    path = re.split(r"[?#]", tail, maxsplit=1)[0]
+    if not URL_PATH.fullmatch(path):
+        path = ""
+    return m.group(0), host, path
+
+
+def sanitize_url(value: str) -> str | None:
+    """Scheme, host, port and path (url_parts), or None. For a git origin: checkouts
+    are grouped by the path. An env value shows no path (shown_value)."""
+    p = url_parts(value)
+    return None if p is None else "".join(p)
+
+
+def shown_value(name: str, value: str) -> str:
+    """What the inventory shows for an env var whose name holds no secret word."""
+    if SHOWN_NAME.search(name):
+        p = url_parts(value) if URL_START.match(value) else None
+        if p is not None:
+            return "".join(p[:2])   # no path: a token there is a path segment like any other
+        if len(value) <= 80 and HOST_LIST.fullmatch(value):
+            return value
+    return "set (value not shown: only a URL, host, port, site or region is)"
+
+
+def matches(name: str, globs) -> bool:
+    """fnmatch without case: fnmatch.fnmatch follows the file system, which is
+    case-sensitive on macOS and Linux, so `Prod-us` missed `*prod*`."""
+    if isinstance(globs, str):   # prod_patterns = "*prod*": one glob, not its characters
+        globs = [globs]
+    return any(fnmatch.fnmatchcase(name.lower(), str(g).lower()) for g in globs)
 
 
 def first_line(text: str) -> str:
@@ -241,7 +300,7 @@ def kube(cfg: dict) -> list[Finding]:
             auth_of[parts[0]] = os.path.basename(parts[1]) if len(parts) > 1 and parts[1] else (parts[2] if len(parts) > 2 else "")
     skipped = 0
     for ctx in names.split():
-        if any(fnmatch.fnmatch(ctx, g) for g in excluded):
+        if matches(ctx, excluded):
             skipped += 1
             continue
         plugin = auth_of.get(user_of.get(ctx, ""), "")
@@ -249,7 +308,7 @@ def kube(cfg: dict) -> list[Finding]:
                                                   '"You must be logged in to the server (Unauthorized)"'))
         relogin = with_proxy(relogin)
         auth = f"exec {plugin}" if plugin else "static token or certificate in the kubeconfig (not read)"
-        flag = " · PRODUCTION: ask before connecting" if any(fnmatch.fnmatch(ctx, g) for g in prod) else ""
+        flag = " · PRODUCTION: ask before connecting" if matches(ctx, prod) else ""
         out.append(Finding("access", f"kube context `{ctx}` · auth: {auth} · re-login: `{relogin}` · expired looks like: {expired}{flag}",
                            how + " (+ jsonpath over users[*].user.exec.command)"))
     if skipped:
@@ -439,8 +498,7 @@ def env_vars() -> list[Finding]:
         if SECRET_NAME.search(name):
             shown = "set (a secret by its name; value not read)"
         else:
-            value = os.environ[name]
-            shown = sanitize_url(value) if re.match(r"[a-z][a-z0-9+.-]*://", value) else value[:80]
+            shown = shown_value(name, os.environ[name])
         found.append(Finding(kind, f"env `{name}` = {shown}", "the environment's variable names"))
     if apis:
         found.append(Finding("services", f"APIs named in env: {', '.join(f'`{n}`' for n in apis)} (names only; values not read)",
@@ -511,6 +569,7 @@ def markers(repo: Path, budget: int = 3000) -> dict:
         dirs[:] = [d for d in dirs if d not in SKIP_DIRS and (d != ".github" or depth == 0)] if depth < 4 else []
         names = files + (["workflows"] if Path(root).name == ".github" and (Path(root) / "workflows").is_dir() else [])
         for label, globs in MARKERS:
+            # File names, not context names: these keep the file system's case rule (matches() does not).
             n = sum(1 for f in names if any(fnmatch.fnmatch(f, g) for g in globs))
             if n:
                 counts[label] = counts.get(label, 0) + n
@@ -533,14 +592,29 @@ def clones(roots: list[str]) -> list[Path]:
     return out
 
 
+def origin_parts(o: str) -> tuple[str, str]:
+    """(what the inventory shows, what checkouts are grouped by) for a git origin, never
+    its user; ("", "") for one this cannot read whole. The key is never shown: grouped by
+    what is shown, two repos whose paths are dropped (% = or +) would read as one."""
+    if "://" in o:
+        shown = sanitize_url(o) or ""
+        return shown, (re.sub(r"^([^:/?#]+://)[^/?#]*@", r"\1", o) if shown else "")
+    if o.startswith(("/", "./", "../")) or (o.startswith("~") and ":" not in o.split("/", 1)[0]):
+        return o, o   # a path on disk: git reads a : before the first / as host:path
+    m = SCP_ORIGIN.fullmatch(o)
+    if not m:
+        return "", ""
+    host, path = m.groups()
+    return host + (":" + path if URL_PATH.fullmatch(path) else ""), host + ":" + path
+
+
 def by_origin(found_clones: list[Path]) -> list[tuple[str, Path, list[Path]]]:
     """(origin, the checkout to read, every checkout): a clone and its worktrees hold the same files."""
     groups: dict = {}
     for repo in found_clones:
         _, origin, _ = run(["git", "-C", str(repo), "remote", "get-url", "origin"])
-        o = origin.strip()
-        o = sanitize_url(o) if "://" in o else o
-        groups.setdefault(o or str(repo), (o, []))[1].append(repo)
+        shown, key = origin_parts(origin.strip())
+        groups.setdefault(key or str(repo), (shown, []))[1].append(repo)   # unreadable: by folder
     return [(o, next((r for r in members if (r / ".git").is_dir()), members[0]), members) for o, members in groups.values()]
 
 
@@ -561,7 +635,7 @@ def repos(origins: list[tuple[str, Path, list[Path]]]) -> list[Finding]:
 
 def probe_context(ctx: str, cfg: dict, yes_prod: bool) -> list[Finding]:
     prod = cfg.get("prod_patterns", ["*prod*", "*prd*", "*live*"])
-    is_prod = any(fnmatch.fnmatch(ctx, g) for g in prod)
+    is_prod = matches(ctx, prod)
     if is_prod and not yes_prod:
         if sys.stdin.isatty():
             emit(f"`{ctx}` matches prod_patterns. List its cronjobs and services (read-only)? [y/N] ", err=True)
