@@ -4,7 +4,10 @@
   skill_lint.py SKILL_DIR [SKILL_DIR ...]   one block per skill; exit 1 when any check FAILs,
                                             2 when no argument was a skill folder
   skill_lint.py --json SKILL_DIR ...        the same, as JSON
-  skill_lint.py --no-exec SKILL_DIR         do not run the skill's SQL --self-test (C2 is SKIP)
+  skill_lint.py --no-exec SKILL_DIR         for someone else's folder: start no process (no SQL
+                                            --self-test, so C2 is SKIP; no git, so C10 looks for
+                                            ~/.claude scripts on this machine) and read through no
+                                            link (a linked file or folder is listed, not read)
   skill_lint.py --budget N SKILL_DIR        SKILL.md line budget (default: line_budget in the
                                             skill-forge config, else 150)
 
@@ -142,6 +145,7 @@ class Skill:
     shell_tests: dict = field(default_factory=dict)   # *.test.sh, test_*.sh at the root and in tests/
     tomls: dict = field(default_factory=dict)         # top-level *.toml text
     unread: list = field(default_factory=list)        # code files under the folder the lint did not read
+    links: list = field(default_factory=list)         # with --no-exec, links under the folder it did not read through
 
     @property
     def name(self) -> str:
@@ -184,21 +188,40 @@ def is_test(name: str) -> bool:
     return name.startswith("test_") or name.endswith(".test.sh") or name == "conftest.py"
 
 
-def load(root: Path) -> Skill:
+def load(root: Path, no_exec: bool = False) -> Skill:
+    """The skill at ROOT. With NO_EXEC (someone else's folder) no link under ROOT is read
+    through: a linked file, or a file in a linked folder, goes in `links` and is not read."""
+    links = []
+
+    def linked(p: Path) -> bool:
+        if not no_exec:
+            return False
+        parts = p.relative_to(root).parts
+        hit = next((root.joinpath(*parts[:i]) for i in range(1, len(parts) + 1) if root.joinpath(*parts[:i]).is_symlink()), None)
+        if hit is not None:
+            links.append(hit.relative_to(root).as_posix())
+        return hit is not None
+
+    def toml(p: Path) -> dict:
+        return {} if linked(p) else read_toml(p)
+
     md_path = root / "SKILL.md"
-    md = md_path.read_text() if md_path.is_file() else None
-    sk = Skill(root, md, frontmatter(md or ""), read_toml(root / "forge.toml"), read_toml(root / "lint-waivers.toml"))
+    md = md_path.read_text() if not linked(md_path) and md_path.is_file() else None
+    sk = Skill(root, md, frontmatter(md or ""), toml(root / "forge.toml"), toml(root / "lint-waivers.toml"))
     for d in (root, root / "bin", root / "tests"):
+        if d != root and linked(d):
+            continue
         for p in sorted(d.glob("*.py")) + sorted(d.glob("*.sh")):
             rel = p.relative_to(root).as_posix()
-            if p.name == "__init__.py":
+            if p.name == "__init__.py" or linked(p):
                 continue
             if d == root / "tests" or is_test(p.name):
                 (sk.shell_tests if is_shell(p.name) else sk.tests)[rel] = p.read_text()
             else:
                 sk.scripts[rel] = p.read_text()
     for p in sorted(root.glob("*.toml")):
-        sk.tomls[p.name] = p.read_text()
+        if not linked(p):
+            sk.tomls[p.name] = p.read_text()
     read = {*sk.scripts, *sk.tests, *sk.shell_tests}
     # NOT_READ folders are pruned before the walk goes in: a skill that is its own
     # clone, or holds a .venv, would otherwise cost a stat per file on every lint.
@@ -209,6 +232,7 @@ def load(root: Path) -> Skill:
             if rel.suffix in (".py", ".sh") and rel.as_posix() not in read and f != "__init__.py":
                 sk.unread.append(rel.as_posix())
     sk.unread.sort()
+    sk.links = sorted(set(links))
     return sk
 
 
@@ -594,8 +618,10 @@ def installed_copy(sk: Skill) -> bool:
     return not (sk.root / "forge.toml").is_file() and sk.root.resolve().parent == skills
 
 
-def find_harness(path: Path) -> Path | None:
-    """The public harness clone that holds PATH, if any."""
+def find_harness(path: Path, public: bool = False) -> Path | None:
+    """The public harness clone that holds PATH, if any. A versioned ~/.claude also holds
+    skills/skill-forge/SKILL.md (the installed skill), so with PUBLIC the layout has to be
+    the clone's (install.sh at the root) or origin has to name a public repo."""
     p = path
     while not p.exists() and p != p.parent:
         p = p.parent
@@ -603,10 +629,11 @@ def find_harness(path: Path) -> Path | None:
     if top.returncode != 0:
         return None
     root = Path(top.stdout.strip())
-    if (root / "skills" / "skill-forge" / "SKILL.md").is_file():
-        return root
+    own = (root / "skills" / "skill-forge" / "SKILL.md").is_file()
     url = subprocess.run(["git", "-C", str(root), "remote", "get-url", "origin"], capture_output=True, text=True).stdout
-    return root if "claude-code-harness" in url else None
+    if public:
+        return root if "claude-code-harness" in url or "claude-code-skills" in url or own and (root / "install.sh").is_file() else None
+    return root if own or "claude-code-harness" in url else None
 
 
 def installed_from(repo: Path, ref: str) -> Path | None:
@@ -680,7 +707,7 @@ def check_self_contained(sk: Skill, opts) -> Result:
     for ref in sorted(uses - named):
         bad.append(f"forge.toml uses {ref}, which SKILL.md does not name")
     if uses & named:
-        repo = find_harness(sk.root)
+        repo = None if opts.no_exec else find_harness(sk.root)   # --no-exec runs no git in someone else's folder
         repo = repo if repo and sk.root.resolve().parent == (repo / "skills").resolve() else None
         for ref in sorted(uses & named):
             if repo:
@@ -722,7 +749,7 @@ def lint(root: Path, budget: int | None = None, no_exec: bool = False) -> dict:
 
 def report(root: Path, budget: int | None = None, no_exec: bool = False) -> dict:
     """The checks plus the skill's verdict (PASS, WARN or FAIL), its N/A count and a note for WARN."""
-    sk = load(Path(root).resolve())
+    sk = load(Path(root).resolve(), no_exec)
     results = run_checks(sk, argparse.Namespace(budget=budget, no_exec=no_exec))
     statuses = {k: r.status for k, r in results.items()}
     na = sum(s == "N/A" for s in statuses.values())
@@ -736,7 +763,7 @@ def report(root: Path, budget: int | None = None, no_exec: bool = False) -> dict
             note += f"; SKILL.md names {', '.join(outside[:5])} outside the folder, which the lint does not judge"
         if sk.unread:
             note += f"; not read: {', '.join(sk.unread[:5])}"
-    return {"verdict": verdict, "na": na, "note": note, "checks": results}
+    return {"verdict": verdict, "na": na, "note": note, "links": sk.links, "checks": results}
 
 
 def run_checks(sk: Skill, opts) -> dict:
@@ -790,6 +817,8 @@ def main(argv=None) -> int:
         emit(f"\n{root}: {r['verdict']} ({nfail} FAIL, {nwaive} WAIVED, {r['na']} N/A)")
         if r["note"]:
             emit(f"  WARN {r['note']}")
+        if r["links"]:
+            emit(f"  not read (a link): {', '.join(r['links'])}")
         for cid, c in res.items():
             emit(f"  {cid:<4} {c['status']:<7} {c['detail']}")
     return 1 if failed else 0

@@ -3,7 +3,8 @@
 
   forge.py list                                  the archetypes, their guards and write verbs
   forge.py draft ARCHETYPE NAME --question Q [--not-for TEXT] [--out DIR] [--force]
-                                                 render a template into DIR (default <state>/drafts/NAME)
+                                                 render a template into DIR (default <state>/drafts/NAME);
+                                                 --force replaces only a folder this command wrote there
   forge.py verify DIR [--no-mutate]              the skill's tests, each listed mutation, then skill_lint;
                                                  a full pass records a hash of the draft's files
   forge.py install DIR [--dest DIR] [--apply]    copy a draft that still matches its last passing verify to
@@ -14,7 +15,7 @@
                                                  lint both side by side, the guards and subcommands each
                                                  has, and with --run both engines' numbers on one question
   forge.py vet DIR [--json]                      check someone else's skill folder before installing it:
-                                                 reads every file, runs nothing (vet.py; exit 0 PASS,
+                                                 reads every file, runs nothing (vet.py; exit 0 NO MATCH,
                                                  3 WARN, 5 FAIL, 2 no SKILL.md)
 
 compare reads a skill in either layout (scripts in bin/ or at the root). A
@@ -36,7 +37,17 @@ install.sh puts them so they never sit under ~/.claude/skills and trigger.
 A draft carries its own copies of mask.py, python.sh, tests/run.py and
 tests/test_mask.py (and sqlguard.py with its test where the archetype runs
 SQL), so it installs one folder at a time. Rendering fails on any {{placeholder}}
-left over. install refuses the public harness clone, any skill skill_lint
+left over. A name must be 3 to 41 characters of a-z, 0-9 and dashes, starting with a
+letter, with no double or trailing dash and no "anthropic" or "claude"; a
+question or --not-for cannot hold a control, format or surrogate character, a
+backtick, a backslash, a triple quote or doubled braces, which would break out
+of the engine source or SKILL.md, nor an XML tag, and the description they make
+is at most 1,024 characters (the Agent Skills format's rules). install checks
+SKILL.md's name and description and forge.toml's question by the same rules.
+A draft holding a symlink, or a draft or --dest that is one, is refused.
+install refuses the public harness clone (a git root with install.sh and
+skills/skill-forge, or an origin naming claude-code-harness or claude-code-skills;
+a versioned ~/.claude is not one), any skill skill_lint
 fails and any draft whose files differ from its last passing verify (the
 hash is kept in <state>/verified, outside the draft; the dry run checks too), and records the question
 the skill answers in <state>/inventory.md.
@@ -53,6 +64,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import unicodedata
 from datetime import date
 from pathlib import Path
 
@@ -63,7 +75,63 @@ from mask import EXIT_OK, EXIT_PARTIAL, EXIT_REFUSED, EXIT_USAGE, emit, header, 
 
 BIN = Path(__file__).resolve().parent
 NAME = re.compile(r"[a-z][a-z0-9-]{2,40}")
+RESERVED = ("anthropic", "claude")   # the Agent Skills format reserves these words in a name
+MARKER = ".forge-draft"              # draft writes it, holding the resolved out path; install and fingerprint skip it
+# Text spliced into engine source, SKILL.md and its description: each token breaks out of one of them.
+BAD_TEXT = (
+    ("`", "a backtick can run a command when the skill loads"),
+    ("\\", "a backslash escapes in the engine's docstring"),
+    ('"' * 3, "a triple quote ends the engine's docstring"),
+    ("{{", "braces are the template's placeholder syntax"),
+    ("}}", "braces are the template's placeholder syntax"),
+)
 PLACEHOLDER = re.compile(r"\{\{\s*\w+\s*\}\}")
+# The Agent Skills format: a description holds no XML tag and at most 1,024 characters.
+XML_TAG = re.compile(r"</?[A-Za-z]")
+DESCRIPTION_MAX = 1024
+
+
+def check_name(name: str) -> None:
+    """The one rule for a skill name, for draft and for the name install reads from forge.toml."""
+    if not NAME.fullmatch(name):
+        raise ValueError(f"name {name!r}: lower case, digits and dashes, 3 to 41 characters, starting with a letter")
+    if name.endswith("-") or "--" in name:
+        raise ValueError(f"name {name!r}: no dash at the end and no two dashes in a row")
+    for word in RESERVED:
+        if word in name:
+            raise ValueError(f"name {name!r}: the Agent Skills format reserves {word!r} in a name; pick another")
+
+
+def check_text(label: str, text: str) -> None:
+    for ch in text:
+        if unicodedata.category(ch) in ("Cc", "Cf", "Cs"):
+            raise ValueError(f"{label} holds a control, format or surrogate character (U+{ord(ch):04X}); it cannot be written into source or SKILL.md")
+    for token, why in BAD_TEXT:
+        if token in text:
+            raise ValueError(f"{label} holds {token!r}: {why}; reword it")
+    if XML_TAG.search(text):
+        raise ValueError(f"{label} holds an XML tag, which the Agent Skills format does not allow in a description; reword it")
+
+
+def check_front(front: dict) -> None:
+    """SKILL.md's frontmatter by the Agent Skills format: what Claude Code reads, which the user may edit after draft."""
+    check_name(str(front.get("name", "")))
+    desc = str(front.get("description", ""))
+    if not desc.strip():
+        raise ValueError("SKILL.md has no description; the Agent Skills format requires one")
+    if len(desc) > DESCRIPTION_MAX:
+        raise ValueError(f"SKILL.md's description is {len(desc)} characters; the Agent Skills format allows {DESCRIPTION_MAX}")
+    if XML_TAG.search(desc):
+        raise ValueError("SKILL.md's description holds an XML tag, which the Agent Skills format does not allow")
+
+
+def check_tree(d: Path) -> None:
+    """A draft is real files: a link is read and copied from outside the folder."""
+    if d.is_symlink():
+        raise ValueError(f"{d} is a symlink; pass the real folder")
+    for p in sorted(d.rglob("*")):
+        if p.is_symlink():
+            raise ValueError(f"{d} holds a symlink ({p.relative_to(d)}), which would read and copy a file from outside it; replace it with a real file")
 
 
 def templates_dir() -> Path:
@@ -94,7 +162,7 @@ def toml_value(v) -> str:
         return "true" if v else "false"
     if isinstance(v, (list, tuple)):
         return "[" + ", ".join(toml_value(x) for x in v) + "]"
-    return json.dumps(str(v))
+    return json.dumps(str(v), ensure_ascii=False)   # TOML rejects JSON's surrogate-pair escapes
 
 
 def render(text: str, values: dict, where: str) -> str:
@@ -119,21 +187,31 @@ def draft(arch: str, name: str, question: str, out: Path | None = None, not_for:
     spec = archetypes().get(arch)
     if spec is None:
         raise ValueError(f"no archetype {arch!r}; forge.py list names them")
-    if not NAME.fullmatch(name):
-        raise ValueError(f"name {name!r}: lower case, digits and dashes, 3 to 41 characters, starting with a letter")
+    check_name(name)
     question = " ".join(question.split()).rstrip("?").strip()
     if not question:
         raise ValueError("--question is the point of the skill; it cannot be empty")
+    check_text("--question", question)
+    if not_for is not None:
+        check_text("--not-for", not_for)
+    not_for = not_for or spec.get("not_for", "changing anything")
+    description = f'Use when asked "{question}" or the same question in other words. {spec["summary"]} Not for {not_for}.'
+    if len(description) > DESCRIPTION_MAX:   # before --force removes anything
+        raise ValueError(f"the description would be {len(description)} characters; the Agent Skills format allows "
+                         f"{DESCRIPTION_MAX}. Shorten --question or --not-for")
     out = out or state_dir() / "drafts" / name
+    if out.is_symlink():
+        raise ValueError(f"{out} is a symlink; pass --out a real folder")
     if out.exists():
         if not force:
             raise ValueError(f"{out} exists; pass --force to replace an earlier draft")
-        # forge.py writes archetype into every draft; a hand-written skill's forge.toml has none.
-        if "archetype" not in (read_toml(out / "forge.toml") if (out / "forge.toml").is_file() else {}):
-            raise ValueError(f"{out} exists and is not a draft (its forge.toml names no archetype); refusing to replace it")
+        # Only a folder this command wrote at this path: an installed skill carries the same forge.toml.
+        marker = out / MARKER
+        if marker.is_symlink() or not marker.is_file() or marker.read_text().strip() != str(out.resolve()):
+            raise ValueError(f"{out} exists and is not a draft this command wrote at this path; refusing to replace it. "
+                             "Remove it yourself, or pass another --out")
         shutil.rmtree(out)
     module = name.replace("-", "_")
-    not_for = not_for or spec.get("not_for", "changing anything")
     values = {
         "name": name,
         "module": module,
@@ -141,11 +219,12 @@ def draft(arch: str, name: str, question: str, out: Path | None = None, not_for:
         "question": question,
         "archetype": arch,
         "date": date.today().isoformat(),
-        "description": yaml_scalar(f'Use when asked "{question}" or the same question in other words. {spec["summary"]} Not for {not_for}.'),
+        "description": yaml_scalar(description),
     }
     src = templates_dir() / arch
     (out / "bin").mkdir(parents=True)
     (out / "tests").mkdir()
+    (out / MARKER).write_text(str(out.resolve()) + "\n")
     for t in sorted(src.glob("*.tmpl")):
         dst = target_path(out, t.name, module)
         dst.parent.mkdir(parents=True, exist_ok=True)
@@ -196,7 +275,7 @@ def record(name: str, question: str, arch: str, dest: Path) -> Path:
 
 
 def draft_files(d: Path) -> list[str]:
-    return sorted(str(p.relative_to(d)) for p in d.rglob("*") if p.is_file() and "__pycache__" not in p.parts)
+    return sorted(str(p.relative_to(d)) for p in d.rglob("*") if p.is_file() and "__pycache__" not in p.parts and p.name != MARKER)
 
 
 def fingerprint(d: Path) -> str:
@@ -213,9 +292,20 @@ def stamp_path(d: Path) -> Path:
 
 def install(d: Path, dest: Path | None, apply: bool) -> int:
     m = read_toml(d / "forge.toml")
-    name = m.get("name") or d.name
+    name = str(m.get("name") or d.name)
+    try:
+        check_name(name)
+        check_tree(d)
+        check_front(skill_lint.load(d).front)
+        check_text("forge.toml's question", str(m.get("question", "")))
+    except ValueError as e:
+        emit(f"REFUSED: {e}", err=True)
+        return EXIT_REFUSED
     dest = dest or Path(os.path.expanduser("~/.claude/skills")) / name
-    harness = find_harness(dest)
+    if dest.is_symlink():
+        emit(f"REFUSED: {dest} is a symlink; pass a real --dest", err=True)
+        return EXIT_REFUSED
+    harness = find_harness(dest, public=True)
     if harness:
         emit(f"REFUSED: {dest} is inside the public harness clone ({harness}). Install to ~/.claude/skills or a work repo.", err=True)
         return EXIT_REFUSED
@@ -241,7 +331,7 @@ def install(d: Path, dest: Path | None, apply: bool) -> int:
         emit("dry run: nothing written; pass --apply to install")
         return EXIT_OK
     dest.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copytree(d, dest, ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copytree(d, dest, ignore=shutil.ignore_patterns("__pycache__", MARKER))
     record(name, m.get("question", "?"), m.get("archetype", "?"), dest)
     emit(f"installed {name} to {dest}")
     return EXIT_OK
@@ -261,6 +351,11 @@ def run_checks(d: Path, mutate: bool):
 
 
 def verify(d: Path, mutate: bool) -> int:
+    try:
+        check_tree(d)
+    except ValueError as e:
+        emit(f"REFUSED: {e}", err=True)
+        return EXIT_REFUSED
     emit(header(target=str(d), window="n/a: runs the skill as it is now", rows=(2 if mutate else 1) + 1))
     bad = 0
     fp = fingerprint(d)
@@ -282,8 +377,12 @@ def verify(d: Path, mutate: bool) -> int:
     else:
         stamp.parent.mkdir(parents=True, exist_ok=True)
         stamp.write_text(fp + "\n")
-    emit("verified offline. Before install, run the engine on the real target with the user present and inject each guard's fault (SKILL.md step 5)."
-         if not bad else f"{bad} step(s) failed")
+    if bad:
+        emit(f"{bad} step(s) failed")
+    elif not mutate:
+        emit("tests and lint pass, but this is not verified for install: the mutations did not run, so install will refuse it. Run verify without --no-mutate.")
+    else:
+        emit("verified offline. Before install, run the engine on the real target with the user present and inject each guard's fault (SKILL.md step 5).")
     return 1 if bad else EXIT_OK
 
 
@@ -505,7 +604,17 @@ def compare_archetype(arch: str, existing: Path, **kw) -> int:
     if not re.match(r"[a-z]", name):
         name = "x-" + name
     question = sk.front.get("description", "").split(".")[0] or f"what {sk.name} answers"
-    name = name[:41]
+    # The existing skill's words are not checked; the throwaway draft's are. Characters
+    # go first, so a token they split (" U+200B "") is whole when the loop looks.
+    question = "".join(c for c in question if unicodedata.category(c) not in ("Cc", "Cf", "Cs"))
+    for token, _ in BAD_TEXT:
+        while token in question:
+            question = question.replace(token, " ")
+    question = re.sub(r"<(?=/?[A-Za-z])", " ", question)[:200].strip() or "what it answers"
+    name = re.sub(r"-+", "-", name)
+    for word in RESERVED:
+        name = name.replace(word, "x")
+    name = name[:41].strip("-")
     tmp = Path(tempfile.mkdtemp(prefix="forge-compare."))
     try:
         out = draft(arch, name, question, tmp / name)
