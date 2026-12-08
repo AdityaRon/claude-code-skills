@@ -71,20 +71,26 @@ class AccessRefused(Exception):
 
 
 def origin(url: str) -> tuple:
-    """Scheme, host and port, the default port filled in. A port urlsplit cannot
-    read gets an object of its own, so it matches nothing."""
-    u = urllib.parse.urlsplit(url)
+    """Scheme, host and port, the default port filled in. A URL or port urlsplit
+    cannot read gets an object of its own, so it matches nothing."""
     try:
-        port = u.port or {"http": 80, "https": 443}.get(u.scheme.lower())
+        u = urllib.parse.urlsplit(url)
+    except ValueError:
+        return ("", "", object())
+    try:
+        port = u.port
     except ValueError:
         port = object()
+    if port is None:
+        port = {"http": 80, "https": 443}.get(u.scheme.lower())
     return (u.scheme.lower(), (u.hostname or "").lower(), port)
 
 
 def shown_origin(url: str) -> str:
     """scheme://host:port of a URL, for a message: no user, path or query."""
     scheme, host, port = origin(url)
-    return f"{scheme}://{host or '?'}" + (f":{port}" if isinstance(port, int) else "")
+    host = f"[{host}]" if ":" in host else host or "?"
+    return f"{scheme or '?'}://{host}" + (f":{port}" if isinstance(port, int) else "")
 
 
 class SameOriginRedirects(urllib.request.HTTPRedirectHandler):

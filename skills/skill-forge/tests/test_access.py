@@ -35,7 +35,10 @@ Mutations that must turn this file red:
   port-ignored: access.py: `    return (u.scheme.lower(), (u.hostname or "").lower(), port)` => `    return (u.scheme.lower(), (u.hostname or "").lower())`
   opener-not-installed: access.py: `urllib.request.install_opener(OPENER)` => `pass`
   scheme-ignored: access.py: `    return (u.scheme.lower(), (u.hostname or "").lower(), port)` => `    return ("", (u.hostname or "").lower(), port)`
+  unreadable-url-raises: access.py: `        return ("", "", object())` => `        raise`
   unreadable-port-raises: access.py: `        port = object()` => `        raise`
+  port-0-is-default: access.py: `    if port is None:` => `    if not port:`
+  ipv6-unbracketed: access.py: `    host = f"[{host}]" if ":" in host else host or "?"` => `    host = host or "?"`
 """
 from __future__ import annotations
 
@@ -603,6 +606,16 @@ class RedirectTest(unittest.TestCase):
 
     def test_a_location_with_a_port_it_cannot_read_is_refused_not_raised(self):
         self.assertIn("to http://h.test, another origin", self.refused("http://h.test/a", "http://h.test:99999/b"))
+        self.assertIn("to ?://?, another origin", self.refused("http://h.test/a", "http://[::1/b"))
+
+    def test_the_message_holds_no_user_password_path_or_query(self):
+        msg = self.refused("http://h.test/a", "http://u:" + "SECRETa" + "@evil.test:8080/SECRETb/x?t=SECRETc#SECRETd")
+        self.assertIn("to http://evil.test:8080, another origin", msg)
+        self.assertNotIn("SECRET", msg)
+        self.assertIn("to http://[::1]:8080, another origin", self.refused("http://h.test/a", "http://[::1]:8080/"))
+
+    def test_port_0_is_not_the_default_port(self):
+        self.assertNotEqual(access.origin("http://h.test:0/"), access.origin("http://h.test/"))
 
 
 class CurlConfigTest(unittest.TestCase):
