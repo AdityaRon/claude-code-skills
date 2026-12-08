@@ -15,7 +15,7 @@
                                                  lint both side by side, the guards and subcommands each
                                                  has, and with --run both engines' numbers on one question
   forge.py vet DIR [--json]                      check someone else's skill folder before installing it:
-                                                 reads every file, runs nothing (vet.py; exit 0 PASS,
+                                                 reads every file, runs nothing (vet.py; exit 0 NO MATCH,
                                                  3 WARN, 5 FAIL, 2 no SKILL.md)
 
 compare reads a skill in either layout (scripts in bin/ or at the root). A
