@@ -46,6 +46,9 @@ Mutations that must turn this file red:
   units-dropped: forge.py: `(?:[a-zA-Z%]{1,3})?(?![\\w.])")` => `(?![\\w.])")`
   precision-ignored: forge.py: `n = min(sig_digits(va), sig_digits(vb))` => `n = 6`
   failed-runs-compared: forge.py: `if rc_d in NOT_AN_ANSWER or rc_e in NOT_AN_ANSWER:` => `if False:`
+  no-numbers-same: forge.py: `    if not n_d and not n_e and rc_d == rc_e:` => `    if False:`
+  no-numbers-exits-ignored: forge.py: `    if not n_d and not n_e and rc_d == rc_e:` => `    if not n_d and not n_e:`
+  one-empty-side-not-compared: forge.py: `    if not n_d and not n_e and rc_d == rc_e:` => `    if not n_d or not n_e:`
 """
 from __future__ import annotations
 
@@ -509,6 +512,40 @@ class CompareTest(unittest.TestCase):
     def test_run_tells_different_numbers_apart(self):
         with Tmp() as tmp, FakeProm() as url, mock.patch.dict(os.environ, {"DEMO_METRICS_PROM_URL": url, "HAND_PROM_URL": url}):
             rc, out, err = self.compare(tmp, "--run", "instant x", "--run-existing", "top x --k 1")
+        self.assertEqual(rc, mask.EXIT_PARTIAL, out + err)
+        self.assertIn("DIFFERENT: exit 0 | 0; only the draft: 3.25; only the existing: -", out)
+
+    def test_run_with_no_number_on_either_side_is_not_a_match(self):
+        # Two bodies with no number in them were SAME, exit 0, whatever their words said.
+        with Tmp() as tmp, FakeProm() as url, mock.patch(f"{__name__}.SERIES", []), \
+                mock.patch.dict(os.environ, {"DEMO_METRICS_PROM_URL": url, "HAND_PROM_URL": url}):
+            rc, out, err = self.compare(tmp, "--run", "instant x", "--run-existing", "query x")
+        self.assertIn("0 numbers in the body", out)
+        self.assertNotIn("SAME", out)
+        self.assertEqual(rc, mask.EXIT_PARTIAL, out + err)
+        self.assertIn("NOT COMPARED: exit 0 | 0; neither body holds a number", out)
+
+    def faked(self, tmp, draft, existing):
+        """compare --run with each engine's exit and body given: only the two engine runs are stubbed."""
+        real, given = subprocess.run, iter([draft, existing])
+
+        def run(cmd, *a, **kw):
+            if list(cmd[-2:]) in (["instant", "x"], ["query", "x"]):
+                rc, out = next(given)
+                return subprocess.CompletedProcess(cmd, rc, out, "")
+            return real(cmd, *a, **kw)
+        with mock.patch.object(forge.subprocess, "run", side_effect=run):
+            return self.compare(tmp, "--run", "instant x", "--run-existing", "query x")
+
+    def test_run_with_no_number_and_different_exits_is_different(self):
+        with Tmp() as tmp:
+            rc, out, err = self.faked(tmp, (0, "no series matched\n"), (2, "ABSENT: no series matched\n"))
+        self.assertEqual(rc, mask.EXIT_PARTIAL, out + err)
+        self.assertIn("DIFFERENT: exit 0 | 2; only the draft: -; only the existing: -", out)
+
+    def test_run_with_a_number_on_one_side_only_is_different(self):
+        with Tmp() as tmp:
+            rc, out, err = self.faked(tmp, (0, "api 3.25\n"), (0, "no series matched\n"))
         self.assertEqual(rc, mask.EXIT_PARTIAL, out + err)
         self.assertIn("DIFFERENT: exit 0 | 0; only the draft: 3.25; only the existing: -", out)
 

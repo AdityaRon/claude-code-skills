@@ -24,7 +24,8 @@ their output bodies, headers, quoted strings, times and masked ids left out.
 It refuses --apply. --archetype drafts ARCH into a temporary folder first:
 the back-test of a template against a skill that already answers the question.
 Exit 0 compared (with --run: the same numbers and exit status), 1 usage,
-3 the two answers differ, 5 refused.
+3 the two answers differ or were not compared (an engine gave no answer, or
+neither body holds a number), 5 refused.
 
 Templates come from $SKILL_FORGE_TEMPLATES, else templates/ beside bin/ (a
 clone), else ${XDG_DATA_HOME:-~/.local/share}/skill-forge/templates, where
@@ -478,6 +479,11 @@ def compare(draft_dir: Path, existing: Path, run: str | None = None, run_existin
     if rc_d in NOT_AN_ANSWER or rc_e in NOT_AN_ANSWER:
         emit(f"NOT COMPARED: exit {rc_d} | {rc_e}; an engine that errs, needs a login or refuses gave no answer "
              "to compare (its stderr says why)")
+        return EXIT_PARTIAL
+    # SAME on no numbers matched any two answers in words. Different exits are DIFFERENT below.
+    if not n_d and not n_e and rc_d == rc_e:
+        emit(f"NOT COMPARED: exit {rc_d} | {rc_e}; neither body holds a number, so there was nothing to match: "
+             "read both answers")
         return EXIT_PARTIAL
     if rc_d == rc_e and same_numbers(n_d, n_e):
         emit(f"SAME: exit {rc_d} and the same {len(n_d)} numbers")
