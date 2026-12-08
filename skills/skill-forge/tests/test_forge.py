@@ -42,6 +42,11 @@ Mutations that must turn this file red:
   back-test-name-unsanitised: forge.py: `        name = name.replace(word, "x")` => `        pass`
   back-test-question-unsanitised: forge.py: `            question = question.replace(token, " ")` => `            break`
   no-mutate-says-verified: forge.py: `    elif not mutate:` => `    elif False:`
+  xml-tag-allowed: forge.py: `    if XML_TAG.search(text):` => `    if False:`
+  description-uncapped: forge.py: `    if len(description) > DESCRIPTION_MAX:   # before --force removes anything` => `    if False:`
+  description-cap-wrong: forge.py: `DESCRIPTION_MAX = 1024` => `DESCRIPTION_MAX = 4096`
+  back-test-tags-kept: forge.py: `question = re.sub(r"<(?=/?[A-Za-z])", " ", question)[:200]` => `question = question[:200]`
+  back-test-question-uncut: forge.py: `question)[:200].strip()` => `question).strip()`
   dot-claude-is-the-clone: forge.py: `find_harness(dest, public=True)` => `find_harness(dest)`
   public-flag-ignored: skill_lint.py: `    if public:` => `    if False:`
   public-remote-ignored: skill_lint.py: ` or "claude-code-skills" in url or own and` => ` or own and`
@@ -505,7 +510,8 @@ class InputTest(unittest.TestCase):
 
     def test_a_question_or_not_for_that_can_break_out_is_refused_for_every_archetype(self):
         texts = {"triple quote": 'say """ now', "backslash": "a\\b", "backtick": "run !`ls` now", "open braces": "a {{ b",
-                 "close braces": "a }} b", "control": "bell\x07 now", "format char": "zero\u200bwidth", "escape": "x\x1b[31m y"}
+                 "close braces": "a }} b", "control": "bell\x07 now", "format char": "zero\u200bwidth", "escape": "x\x1b[31m y",
+                 "xml tag": "see <b>this</b>", "closing tag": "a </x> b"}
         with Tmp() as tmp:
             for arch in ARCHETYPES:
                 for why, text in texts.items():
@@ -519,6 +525,20 @@ class InputTest(unittest.TestCase):
                 forge.draft("runbook", "job-latency", "run `ls`", out=tmp / "x")
             # plain punctuation and a single quote still draft
             forge.draft("runbook", "job-latency", "why is the 'nightly' export (v2) late?", out=tmp / "ok", not_for="a (b) c")
+            forge.draft("runbook", "job-latency", "is p99 < 200ms and a<3", out=tmp / "lt", not_for="x > y")
+
+    def test_a_description_past_the_format_cap_is_refused_before_force_removes_anything(self):
+        with Tmp() as tmp:
+            d = forge.draft("runbook", "job-latency", "why is it slow", out=tmp / "d")
+            long_q = "why " + "is it slow " * 100   # with the summary, past 1,024 characters
+            with self.assertRaisesRegex(ValueError, r"would be \d+ characters; the Agent Skills format allows 1024"):
+                forge.draft("runbook", "job-latency", long_q, out=d, force=True)
+            self.assertTrue((d / "SKILL.md").is_file(), "the earlier draft was removed before the refusal")
+            fits = "why " + "is it slow " * 50
+            out = forge.draft("runbook", "job-latency", fits, out=d, force=True)
+            desc = forge.skill_lint.load(out).front["description"]
+            self.assertLessEqual(len(desc), 1024)
+            self.assertIn("is it slow is it slow", desc)
 
     def test_a_symlink_in_the_draft_or_as_the_draft_or_dest_is_refused(self):
         with Tmp() as tmp:
@@ -557,7 +577,7 @@ class InputTest(unittest.TestCase):
         with Tmp() as tmp:
             d = self.draft(tmp)
             md = (d / "SKILL.md").read_text().replace("name: job-latency", "name: claude--tool-", 1)
-            md = md.replace("description: ", "description: Run `ls` \\ here. ", 1)
+            md = md.replace("description: ", "description: Run `ls` \\ <b>here</b> " + "and more " * 120 + ". ", 1)
             (d / "SKILL.md").write_text(md)
             rc, out, err = quiet(forge.main, ["compare", "--archetype", "metrics-query", str(d)])
             self.assertEqual((rc, err), (0, ""), out)

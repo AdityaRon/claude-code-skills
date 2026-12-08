@@ -79,6 +79,9 @@ BAD_TEXT = (
     ("}}", "braces are the template's placeholder syntax"),
 )
 PLACEHOLDER = re.compile(r"\{\{\s*\w+\s*\}\}")
+# The Agent Skills format: a description holds no XML tag and at most 1,024 characters.
+XML_TAG = re.compile(r"</?[A-Za-z]")
+DESCRIPTION_MAX = 1024
 
 
 def check_name(name: str) -> None:
@@ -99,6 +102,8 @@ def check_text(label: str, text: str) -> None:
     for token, why in BAD_TEXT:
         if token in text:
             raise ValueError(f"{label} holds {token!r}: {why}; reword it")
+    if XML_TAG.search(text):
+        raise ValueError(f"{label} holds an XML tag, which the Agent Skills format does not allow in a description; reword it")
 
 
 def check_tree(d: Path) -> None:
@@ -170,6 +175,11 @@ def draft(arch: str, name: str, question: str, out: Path | None = None, not_for:
     check_text("--question", question)
     if not_for is not None:
         check_text("--not-for", not_for)
+    not_for = not_for or spec.get("not_for", "changing anything")
+    description = f'Use when asked "{question}" or the same question in other words. {spec["summary"]} Not for {not_for}.'
+    if len(description) > DESCRIPTION_MAX:   # before --force removes anything
+        raise ValueError(f"the description would be {len(description)} characters; the Agent Skills format allows "
+                         f"{DESCRIPTION_MAX}. Shorten --question or --not-for")
     out = out or state_dir() / "drafts" / name
     if out.is_symlink():
         raise ValueError(f"{out} is a symlink; pass --out a real folder")
@@ -183,7 +193,6 @@ def draft(arch: str, name: str, question: str, out: Path | None = None, not_for:
                              "Remove it yourself, or pass another --out")
         shutil.rmtree(out)
     module = name.replace("-", "_")
-    not_for = not_for or spec.get("not_for", "changing anything")
     values = {
         "name": name,
         "module": module,
@@ -191,7 +200,7 @@ def draft(arch: str, name: str, question: str, out: Path | None = None, not_for:
         "question": question,
         "archetype": arch,
         "date": date.today().isoformat(),
-        "description": yaml_scalar(f'Use when asked "{question}" or the same question in other words. {spec["summary"]} Not for {not_for}.'),
+        "description": yaml_scalar(description),
     }
     src = templates_dir() / arch
     (out / "bin").mkdir(parents=True)
@@ -577,7 +586,8 @@ def compare_archetype(arch: str, existing: Path, **kw) -> int:
     for token, _ in BAD_TEXT:   # the existing skill's words are not checked; the throwaway draft's are
         while token in question:
             question = question.replace(token, " ")
-    question = "".join(c for c in question if unicodedata.category(c) not in ("Cc", "Cf")) or "what it answers"
+    question = "".join(c for c in question if unicodedata.category(c) not in ("Cc", "Cf"))
+    question = re.sub(r"<(?=/?[A-Za-z])", " ", question)[:200].strip() or "what it answers"
     name = re.sub(r"-+", "-", name)
     for word in RESERVED:
         name = name.replace(word, "x")
