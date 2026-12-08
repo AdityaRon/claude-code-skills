@@ -976,7 +976,16 @@ class Compaction(unittest.TestCase):
                 call("m5", 900_000, 30),                             # older than a day
                 call("m7", 900_000, 2) | {"type": "user"}]           # not a model call
         rows[-1]["message"]["role"] = "assistant"   # past the prefilter: the type check drops it
-        with Env() as env:
+        real_loads = _json.loads
+
+        def loads(s, *a, **kw):
+            # json.loads raises RecursionError on a row this deep at an 8 MB stack. Python
+            # 3.14 checks the real stack, so under `ulimit -s unlimited` (a CI runner) it
+            # parses it; raised here, the test sees the same row on every interpreter.
+            if isinstance(s, str) and "[" * 1000 in s:
+                raise RecursionError("maximum recursion depth exceeded while decoding a JSON array")
+            return real_loads(s, *a, **kw)
+        with Env() as env, mock.patch.object(hub.json, "loads", loads):
             p = env.dir / "projects" / "proj" / "s.jsonl"
             p.parent.mkdir(parents=True)
             deep = "[" * 100_000 + "]" * 100_000   # json.loads raises RecursionError, not ValueError
