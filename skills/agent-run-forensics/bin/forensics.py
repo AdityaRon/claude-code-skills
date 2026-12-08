@@ -697,14 +697,16 @@ def analyse(s: Session, rx) -> dict:
                          "not_edits": not_edits, "not_split": not_split},
         "commands": {"recorded": sorted(shapes.values(), key=lambda r: (-r["runs"], r["shape"])), "inferred": []},
         "test_runs": {"recorded": [{k: v for k, v in r.items() if k != "verdict"} for r in runs], "inferred": inf_runs},
-        "stale": stale(runs, edits, writes),
+        "stale": stale(runs, edits, writes, inf_runs),
         "_unrecognised": unrecognised,
         "_answered": answered,
     }
 
 
-def stale(runs: list, edits: list, writes: list) -> dict:
-    """Edits after the last clean run: no error recorded and a status that is the test's own."""
+def stale(runs: list, edits: list, writes: list, inf_runs: list = ()) -> dict:
+    """Edits after the last clean run: no error recorded and a status that is the test's own.
+    With none, an agent's usual `pytest | tail` included, the last masked run whose own
+    summary says pass anchors an inferred list instead (runner-summary)."""
     out = {"last_clean_run": None, "recorded": [], "inferred": []}
     if not runs:
         return dict(out, note="no test run matched --test-cmd")
@@ -712,7 +714,19 @@ def stale(runs: list, edits: list, writes: list) -> dict:
         return dict(out, note=f"the last test run failed: step {runs[-1]['step']}")
     clean = [r for r in runs if r["verdict"] == NO_ERROR]
     if not clean:
-        return dict(out, note="no test run has no error recorded and a status that is its own")
+        said = {r["step"]: r["verdict"] for r in inf_runs if r["rule"] == "runner-summary"}
+        passed = [r["step"] for r in runs if r["verdict"] == "MASKED" and said.get(r["step"]) == "pass"]
+        if not passed:
+            return dict(out, note="no clean test run: none has no error recorded and a status that is its own")
+        m = passed[-1]
+        inferred = ([dict(e, rule="runner-summary", via="an edit after it") for e in edits if e["step"] > m]
+                    + [dict(w, rule="shell-write") for w in writes if w["step"] > m])
+        note = (f"no clean test run recorded; inferred (runner-summary): step {m}'s own summary says pass, "
+                + (f"and {len(inferred)} edits follow it: STALE" if inferred else "and no edit follows it"))
+        later = [str(r["step"]) for r in runs if r["step"] > m]
+        if later:
+            note += f"; later runs: steps {', '.join(later)}"
+        return dict(out, inferred=inferred, inferred_anchor=m, note=note)
     m = clean[-1]["step"]
     recorded = [e for e in edits if e["step"] > m]
     inferred = [dict(w, rule="shell-write") for w in writes if w["step"] > m]
@@ -751,7 +765,9 @@ def header_lines(pv: dict) -> list:
     lines.append(f"# version: {v} (tested through {pv['tested_through']})"
                  + ("; newer than tested, so the format may have changed" if pv["newer_than_tested"] else ""))
     lines.append(f"# compactions: {pv['compactions']} (counted, not a gap)")
-    lines.append(f"# subagents: {len(pv['subagents'])}" + (f" ({', '.join(pv['subagents'])})" if pv["subagents"] else ""))
+    agents = pv["subagents"]   # a long list is in --json; each step names its agent
+    lines.append(f"# subagents: {len(agents)}" + (f" ({', '.join(agents)})" if 0 < len(agents) <= 5
+                                                  else " (each step names its agent)" if agents else ""))
     if pv["live_seconds"] is not None:
         lines.append(f"# live:    written {pv['live_seconds']} s ago"
                      + ("; its own pending forensics.py call is left out" if pv["own_call_left_out"] else ""))

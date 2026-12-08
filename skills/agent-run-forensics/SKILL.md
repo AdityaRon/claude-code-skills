@@ -45,6 +45,8 @@ in every command: shell variables do not survive between calls.
   `bash -c` string). Say which.
 - `STALE`: edits after the last clean run. `shell-write` ones are inferred from
   the command (`sed -i`, `>`, `tee`, `mv`, `rm`, `git checkout --`, `git apply`).
+  With no clean run (a piped `pytest | tail` is masked), the last masked run whose
+  own summary says pass anchors an inferred list instead: say it is inferred.
 - `# version:` newer than the tested version: the format may have changed, so
   say the report may be wrong.
 - Exit 0 an answer; 2 ABSENT (no such transcript); 3 PARTIAL (the gap is on the

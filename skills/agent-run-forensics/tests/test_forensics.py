@@ -3,6 +3,10 @@ transcript is read: each test writes its own under a temp folder.
 
 Mutations that must turn this file red:
   no-error-is-pass: forensics.py: `NO_ERROR = "NO ERROR RECORDED"` => `NO_ERROR = "PASSED"`
+  masked-pass-not-anchored: forensics.py: `        if not passed:` => `        if True:`
+  masked-fail-anchors: forensics.py: `said.get(r["step"]) == "pass"]` => `said.get(r["step"]) in ("pass", "fail")]`
+  summaries-not-passed: forensics.py: `"stale": stale(runs, edits, writes, inf_runs),` => `"stale": stale(runs, edits, writes),`
+  subagent-ids-always-listed: forensics.py: `if 0 < len(agents) <= 5` => `if agents`
   pipe-not-masked: forensics.py: `if ops[i] in PIPES and not pipefail:` => `if False:`
   pipefail-ignored: forensics.py: `        pipefail = pipefail_after(segs[k], pipefail)` => `        pipefail = False`
   pipefail-off-ignored: forensics.py: `state = prev[0] == "-"` => `state = True`
@@ -442,6 +446,32 @@ class Edits(Base):
         rc, d = self.doc(t)
         self.assertEqual((d["stale"]["note"], d["stale"]["recorded"]), ("the last test run failed: step 3", []))
 
+    def test_with_no_clean_run_a_masked_pass_anchors_an_inferred_stale_list(self):
+        # An agent pipes its tests (pytest | tail) nearly every time, so no run is clean.
+        t = Transcript()
+        t.bash("pytest -q | tail -1", out="=== 1 failed in 0.1s ===")
+        t.edit("/work/proj/a.py")
+        t.bash("pytest -q | tail -1", out="=== 2 passed in 0.1s ===")
+        t.edit("/work/proj/b.py")
+        t.bash("sed -i 's/a/b/' c.py")
+        t.bash("pytest -q | tail -1", out="nothing the rule knows")
+        rc, d = self.doc(t)
+        st = d["stale"]
+        self.assertEqual((st["last_clean_run"], st["recorded"], st["inferred_anchor"]), (None, [], 3))
+        self.assertEqual([(e["step"], e["path"], e["rule"]) for e in st["inferred"]],
+                         [(4, "/work/proj/b.py", "runner-summary"), (5, "c.py", "shell-write")])
+        self.assertIn("inferred (runner-summary): step 3's own summary says pass, and 2 edits follow it: STALE", st["note"])
+        self.assertIn("later runs: steps 6", st["note"])
+        rc, out, _ = self.report(t)
+        self.assertIn("  STALE step 4  /work/proj/b.py  (runner-summary: an edit after it, main)", section(out, "4. Edits")[1])
+        # A masked run whose summary says fail, or none, anchors nothing.
+        t = Transcript()
+        t.bash("pytest -q | tail -1", out="=== 1 failed in 0.1s ===")
+        t.edit("/work/proj/a.py")
+        rc, d = self.doc(t)
+        self.assertEqual((d["stale"]["inferred"], d["stale"].get("inferred_anchor")), ([], None))
+        self.assertIn("no clean test run", d["stale"]["note"])
+
     def test_shell_write_after_is_inferred_stale(self):
         t = Transcript()
         t.bash("pytest -q")
@@ -471,6 +501,21 @@ class Edits(Base):
         self.assertEqual(d["files_edited"]["recorded"], [{"path": "/work/proj/c.py", "steps": [2], "agents": ["agent a1"]}])
         self.assertEqual([(e["step"], e["agent"]) for e in d["stale"]["recorded"]], [(2, "agent a1")])
         self.assertEqual(d["provenance"]["subagents"], ["agent a1"])
+
+    def test_a_long_subagent_list_is_a_count_in_the_header(self):
+        t = Transcript()
+        t.bash("ls")
+        for n in range(6):
+            sub = Transcript(start=T0 + timedelta(minutes=5 + n), sidechain=True)
+            sub.bash("ls")
+            sub.save(subagent_file(session_file(self.projects), f"a{n}"))
+            if n == 1:
+                rc, out, _ = self.report(t)
+                self.assertIn("# subagents: 2 (agent a0, agent a1)", out)
+        rc, out, _ = self.report(t)
+        self.assertIn("# subagents: 6 (each step names its agent)", out)
+        rc, d = self.doc(t)
+        self.assertEqual(len(d["provenance"]["subagents"]), 6)   # --json keeps every name
 
     def test_compaction_is_counted_not_partial(self):
         t = Transcript()
