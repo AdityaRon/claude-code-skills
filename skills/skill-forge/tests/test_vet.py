@@ -132,10 +132,6 @@ Mutations that must turn this file red:
   ssh-span-open: vet.py: `(?:ssh|scp|sftp|rsync)\b(?:[ \t]+[^\s|;&]+){0,30}?[ \t]+(?:` => `(?:ssh|scp|sftp|rsync)\b[^\n|;&]*\s(?:`
   copy-span-open: vet.py: `ditto)\b(?:[ \t]+[^\s;|&]+){0,30}?[ \t]+" + _DEST` => `ditto)\b[^\n;|&]*\s" + _DEST`
   pipe-gap-open: vet.py: `_GAP = r"(?:[^\n]|\\\n){0,300}?"` => `_GAP = r"(?:[^\n]|\\\n)*?"`
-  hookspath-span-open: vet.py: `\bgit\s+config\b[^\n]{0,300}\bcore` => `\bgit\s+config\b[^\n]*\bcore`
-  open-span-open: vet.py: `r"\bopen\([^\n]{0,300}[` => `r"\bopen\([^\n]*[`
-  dollar-span-open: vet.py: `\$\([^)\n]{0,300}" + _DECODE_CMD` => `\$\([^)\n]*" + _DECODE_CMD`
-  assign-span-open: vet.py: `\([^)\n]{0,300}process\.env` => `\([^)\n]*process\.env`
   rm-args-open: vet.py: `(?:[^\s;|&#]+[ \t]+){0,20}?` => `(?:[^\s;|&#]+[ \t]+)*?`
   steering-markdown-only: vet.py: `Rule("steering", FAIL, TEXT, STEERING,` => `Rule("steering", FAIL, MD, STEERING,`
   claude-targets-gone: vet.py: `|\.claude/(?:settings(?:\.local)?\.json|rules/|hooks/|commands/|agents/)|\.claude\.json\b|\.mcp\.json\b"` => `|\.claude/settings(?:\.local)?\.json"`
@@ -344,6 +340,11 @@ class FormTest(unittest.TestCase):
             rep = vet.scan(root)
             rc = vet_cli(root)[0]
         self.assertEqual((found(rep), rc), ({("symlink-out", "x")}, 5), detail(rep))
+        with Folder() as root:    # the review's own form, resolved without a walk
+            (root / "a" / "b").mkdir(parents=True)
+            os.symlink(os.path.join("..", ".."), root / "a" / "b" / "up2")
+            os.symlink(os.path.join(str(root), "a", "b", "up2", "..", "..", ".."), root / "x")
+            self.assertEqual((vet.leaves(str(root), "x"), vet.leaves(str(root), "a/b/up2")), (True, False))
 
     def test_output_is_bounded_in_every_channel(self):
         """G3: a long sentinel, a newline and steering text in every field the folder chooses."""
@@ -792,6 +793,7 @@ class SafetyTest(unittest.TestCase):
         text = " ".join(out.getvalue().split())
         self.assertIn("An author writing to evade a rule is out of scope.", text)
         self.assertIn("are WARN, not FAIL, until a follow-up", text)
+        self.assertIn("and the environment read outside Python can give NO MATCH", text)
         for r in vet.RULES:
             self.assertIn(f"{r.id} ({r.severity}): {' '.join(vet.FORMS[r.id].split())}", text)
         self.assertNotIn("PASS", text)

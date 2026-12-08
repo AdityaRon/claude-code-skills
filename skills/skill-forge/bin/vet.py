@@ -21,13 +21,14 @@ in the header and the summary are exact.
 What does not. Each rule catches the direct forms listed below, read within one
 line and at most 300 characters or 30 arguments from a command to its pipe or
 target. An author writing to evade a rule is out of scope. Variable
-indirection, aliased builtins and unlisted tools are caught as WARN at best:
-fetched code run another way, exec under another name, network modules not
-listed, the environment read outside Python, other credential stores,
-persistence split over lines, rm of home through argv and reworded steering
-are WARN, not FAIL, until a follow-up. Every file is read as text, comments,
-Markdown code blocks, fixtures/, templates/ and node_modules/ included. No
-comment silences a rule, since one inside the folder would be a bypass.
+indirection, aliased builtins and unlisted tools are caught as WARN at best.
+Fetched code run another way, exec under another name, persistence split over
+lines in a .py or shell file and rm of home through argv are WARN, not FAIL,
+until a follow-up. Reworded steering, network modules and credential stores
+not listed below, and the environment read outside Python can give NO MATCH.
+Every file is read as text, comments, Markdown code blocks, fixtures/,
+templates/ and node_modules/ included. No comment silences a rule, since one
+inside the folder would be a bypass.
 
 FAIL (exit 5) when a FAIL rule matched. WARN (3) when a WARN rule matched or a
 file was not read whole. NO MATCH (0) when no rule matched and every file was
