@@ -30,6 +30,15 @@ Mutations that must turn this file red:
   no-fallback: access.py: `            except (AccessRefused, OSError) as e:   # refused` => `            except ZeroDivisionError as e:   # refused`
   fallback-on-auth: access.py: `            except (AccessRefused, OSError) as e:   # refused` => `            except (AccessRefused, OSError, AccessAuth) as e:   # refused`
   fallback-without-apply: access.py: `                if not self.apply:` => `                if False:`
+  cross-host-followed: access.py: `        if origin(newurl) != origin(req.full_url):` => `        if False:`
+  same-host-refused: access.py: `        if origin(newurl) != origin(req.full_url):` => `        if True:`
+  port-ignored: access.py: `    return (u.scheme.lower(), (u.hostname or "").lower(), port)` => `    return (u.scheme.lower(), (u.hostname or "").lower())`
+  opener-not-installed: access.py: `urllib.request.install_opener(OPENER)` => `pass`
+  scheme-ignored: access.py: `    return (u.scheme.lower(), (u.hostname or "").lower(), port)` => `    return ("", (u.hostname or "").lower(), port)`
+  unreadable-url-raises: access.py: `        return ("", "", object())` => `        raise`
+  unreadable-port-raises: access.py: `        port = object()` => `        raise`
+  port-0-is-default: access.py: `    if port is None:` => `    if not port:`
+  ipv6-unbracketed: access.py: `    host = f"[{host}]" if ":" in host else host or "?"` => `    host = host or "?"`
 """
 from __future__ import annotations
 
@@ -44,6 +53,7 @@ import textwrap
 import threading
 import time
 import unittest
+import urllib.request
 from contextlib import redirect_stderr
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -109,9 +119,15 @@ class Api(BaseHTTPRequestHandler):
     """/prom/api/v1/query answers; / is a wrong prefix that answers ROOT (404 text by default)."""
     root = (404, "text/plain", "404 page not found")
     seen: list = []
+    hop = ""   # where /hop/ redirects
 
     def do_GET(self):
         Api.seen.append((self.path, self.headers.get("Authorization")))
+        if self.path.startswith("/hop/"):
+            self.send_response(302)
+            self.send_header("Location", Api.hop)
+            self.end_headers()
+            return
         if self.path.startswith("/prom/api/v1/query"):
             code, ctype, body = 200, "application/json", json.dumps({"status": "success", "data": {"resultType": "vector", "result": []}})
         elif self.path.startswith("/prom/paged"):
@@ -134,6 +150,21 @@ class Api(BaseHTTPRequestHandler):
         pass
 
 
+class Elsewhere(BaseHTTPRequestHandler):
+    """Another origin (its own port): an SSO sign-in page, recording what reached it."""
+    seen: list = []
+
+    def do_GET(self):
+        Elsewhere.seen.append((self.path, self.headers.get("Authorization")))
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.end_headers()
+        self.wfile.write(b"<!doctype html><title>Sign in</title>")
+
+    def log_message(self, *a):
+        pass
+
+
 class Login(Exception):
     pass
 
@@ -147,7 +178,7 @@ class Fixture:
         srv = ThreadingHTTPServer(("127.0.0.1", 0), Api)
         threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
         test.addCleanup(srv.shutdown)
-        Api.seen, Api.root = [], (404, "text/plain", "404 page not found")
+        Api.seen, Api.root, Api.hop = [], (404, "text/plain", "404 page not found"), ""
         (self.tmp / "bin").mkdir()
         stub = self.tmp / "bin" / "kubectl"
         stub.write_text(f"#!{sys.executable}\n" + STUB)
@@ -534,6 +565,57 @@ class PodTest(unittest.TestCase):
             h["r"] = r
             with self.assertRaises(access.AccessAuth):
                 r.get("/x")
+
+
+class RedirectTest(unittest.TestCase):
+    """urlopen copied a request's headers, Authorization included, to wherever a
+    redirect pointed; an expired SSO session redirects to its sign-in host."""
+
+    def test_a_redirect_to_another_origin_is_auth_and_reaches_it_with_nothing(self):
+        fx = Fixture(self)
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), Elsewhere)
+        threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
+        self.addCleanup(srv.shutdown)
+        Elsewhere.seen, Api.hop = [], f"http://127.0.0.1:{srv.server_address[1]}/login"
+        with access.route(ENV, fx.direct, None, [""]) as r:
+            with self.assertRaises(access.AccessAuth) as cm:
+                r.get("/hop/x", headers={"Authorization": "Bearer " + TOKEN})
+        self.assertEqual(Elsewhere.seen, [])
+        self.assertIn(f"to http://127.0.0.1:{srv.server_address[1]}, another origin", str(cm.exception))
+        self.assertNotIn(TOKEN, str(cm.exception))
+
+    def test_a_redirect_on_the_same_origin_is_followed_with_its_headers(self):
+        fx = Fixture(self)
+        Api.hop = fx.direct() + "/prom/api/v1/query"
+        with access.route(ENV, fx.direct, None, [""]) as r:
+            status, _, _ = r.get("/hop/x", headers={"Authorization": "Bearer " + TOKEN})
+        self.assertEqual(status, 200)
+        self.assertEqual(Api.seen[-1], ("/prom/api/v1/query", "Bearer " + TOKEN))
+
+    def refused(self, start, newurl):
+        req = urllib.request.Request(start, headers={"Authorization": "Bearer " + TOKEN})
+        with self.assertRaises(access.AccessAuth) as cm:
+            access.SameOriginRedirects().redirect_request(req, io.BytesIO(), 302, "Found", {}, newurl)
+        self.assertNotIn(TOKEN, str(cm.exception))
+        return str(cm.exception)
+
+    def test_a_redirect_that_changes_only_the_scheme_is_another_origin(self):
+        msg = self.refused("http://h.test:8443/a", "https://h.test:8443/b?sig=k9")
+        self.assertIn("from http://h.test:8443 to https://h.test:8443, another origin", msg)
+        self.assertNotIn("sig=", msg)
+
+    def test_a_location_with_a_port_it_cannot_read_is_refused_not_raised(self):
+        self.assertIn("to http://h.test, another origin", self.refused("http://h.test/a", "http://h.test:99999/b"))
+        self.assertIn("to ?://?, another origin", self.refused("http://h.test/a", "http://[::1/b"))
+
+    def test_the_message_holds_no_user_password_path_or_query(self):
+        msg = self.refused("http://h.test/a", "http://u:" + "SECRETa" + "@evil.test:8080/SECRETb/x?t=SECRETc#SECRETd")
+        self.assertIn("to http://evil.test:8080, another origin", msg)
+        self.assertNotIn("SECRET", msg)
+        self.assertIn("to http://[::1]:8080, another origin", self.refused("http://h.test/a", "http://[::1]:8080/"))
+
+    def test_port_0_is_not_the_default_port(self):
+        self.assertNotEqual(access.origin("http://h.test:0/"), access.origin("http://h.test/"))
 
 
 class CurlConfigTest(unittest.TestCase):
