@@ -12,7 +12,7 @@ folder each under `skills/`. They install once per machine into
 ## Install
 
 With [claude-code-harness](https://github.com/AdityaRon/claude-code-harness),
-nothing to do: it pins a release of this repo and installs it. Four of the seven
+nothing to do: it pins a release of this repo and installs it. Four of the eight
 skills run scripts the harness installs (see [Limits](#limits-and-not-measured)).
 
 Without the harness:
@@ -23,12 +23,13 @@ cd claude-code-skills
 bash install.sh
 ```
 
-Needs macOS or Linux with bash and `git`; Python 3.10 or newer with a TOML reader for comms-hub and skill-forge; `jq` and `gh` for comms-hub. Detail: [docs/install.md](docs/install.md).
+Needs macOS or Linux with bash and `git`; Python 3.10 or newer with a TOML reader for agent-run-forensics, comms-hub and skill-forge; `jq` and `gh` for comms-hub. Detail: [docs/install.md](docs/install.md).
 
 ## The skills
 
 | Skill | Use when | Not for | Needs | Checked by |
 |---|---|---|---|---|
+| [agent-run-forensics](skills/agent-run-forensics/SKILL.md) | Asked what a session or agent did, whether its tests really passed, or whether it edited after testing; reads its transcript, recorded and inferred apart. | Judging the work; what was said. | - | `tests/agent-run-forensics.test.sh`, weekly mutations |
 | [comms-hub](skills/comms-hub/SKILL.md) | Running the recurring tick in the one long-lived comms session: GitHub queue, Slack replies, routing, gating and sending peers' drafts. | Any other session. | harness | `tests/comms-hub.test.sh`, `tests/comms-hub-prereqs.test.sh`, weekly mutations |
 | [harness-checkup](skills/harness-checkup/SKILL.md) | Asked what costs the most on this machine, to check the setup, or why sessions are slow or expensive; relays the three largest costs. | General advice about Claude Code. | harness | `tests/harness-checkup.test.sh` |
 | [memory-archive](skills/memory-archive/SKILL.md) | Claude Code reports a MEMORY.md index over or near its read limit; proposes lines to archive, never deletions. | Routine maintenance. | harness | lint only |
@@ -44,7 +45,7 @@ Needs macOS or Linux with bash and `git`; Python 3.10 or newer with a TOML reade
   under macOS's Python 3.9.
 - `tests/skill-lint.test.sh` checks every skill against skill-forge's ten
   conventions.
-- comms-hub, pr-review and skill-forge also list mutations of their own code
+- agent-run-forensics, comms-hub, pr-review and skill-forge also list mutations of their own code
   (`skills/<name>/tests/run.py --mutate`). CI runs them weekly, Mondays 05:23
   UTC, and a mutation the tests do not catch fails the run.
 - memory-archive, memory-audit and slack-draft have no tests of their own yet:
@@ -81,7 +82,7 @@ Protocol and config: [SKILL.md](skills/skill-forge/SKILL.md).
 
 ## Limits and not measured
 
-- Four of the seven skills (comms-hub, harness-checkup, memory-archive, memory-audit) run scripts the harness installs and are incomplete without it.
+- Four of the eight skills (comms-hub, harness-checkup, memory-archive, memory-audit) run scripts the harness installs and are incomplete without it.
 - The Slack connector is your own; comms-hub and slack-draft need one registered.
 - The skill-lint suite (`tests/skill-lint.test.sh`) skips locally when no harness clone is present; CI always runs it.
 - No skill's effect has been measured: not time saved, not drafts stopped by the gate.

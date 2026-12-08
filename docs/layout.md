@@ -5,10 +5,13 @@ install.sh  doctor.sh    ← install into ~/.claude/skills; run every suite in t
 CHANGELOG.md  LICENSE    ← v1.0.0; later notes are on GitHub Releases; MIT
 docs/                    ← install, panel, testing and layout notes
 skills/                  ← memory-audit/, memory-archive/, harness-checkup/, pr-review/, slack-draft/
+  agent-run-forensics/   ← SKILL.md, bin/ (forensics.py, the engine), tests/ (Python, with synth.py
+                           writing synthetic transcripts), forge.toml (not installed)
   comms-hub/             ← SKILL.md, config.example.toml, bin/, panel/ (the comms panel mod),
                            tests/ (Python), forge.toml, lint-waivers.toml (not installed)
   skill-forge/           ← SKILL.md, config.example.toml, bin/, templates/ (installed to ~/.local/share),
                            tests/, forge.toml (not installed)
-tests/                   ← install, repo-layout, and the skills' suites: comms-hub, comms-hub-prereqs,
-                           skill-forge, skill-lint and harness-checkup; lib.sh is their shared pass/fail
+tests/                   ← install, repo-layout, and the skills' suites: agent-run-forensics, comms-hub,
+                           comms-hub-prereqs, pr-review, skill-forge, skill-lint and harness-checkup;
+                           lib.sh is their shared pass/fail
 ```

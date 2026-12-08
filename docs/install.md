@@ -1,6 +1,6 @@
 # Install and update, in detail
 
-Python 3.10 or newer with a TOML reader runs comms-hub and skill-forge and their tests; `skills/comms-hub/bin/python.sh` and `skills/skill-forge/bin/python.sh` pick the interpreter.
+Python 3.10 or newer with a TOML reader runs agent-run-forensics, comms-hub and skill-forge and their tests; each one's `bin/python.sh` (`skills/skill-forge/bin/python.sh`, for one) picks the interpreter.
 
 **With the harness**, nothing to do: the harness pins a release of this repo
 (`config/skills.pin` there), and its `install.sh` and scheduled
