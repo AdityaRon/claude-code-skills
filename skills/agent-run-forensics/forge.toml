@@ -1,0 +1,6 @@
+# skill_lint reads this manifest (skills/skill-forge/bin/skill_lint.py). The skill
+# is hand-written: forensics.py is its engine, with the three guards below.
+name = "agent-run-forensics"
+engines = ["forensics.py"]
+guards = ["absent", "partial", "wrong_target"]
+sql = false
