@@ -9,13 +9,17 @@ must appear in no output.
 Mutations that must turn this file red:
   raw-kubeconfig: discover.py: `["kubectl", "config", "get-contexts", "-o", "name"]` => `["kubectl", "config", "view", "--raw"]`
   secret-env-shown: discover.py: `if SECRET_NAME.search(name):` => `if False:`
-  url-query-kept: discover.py: `return f"{m.group(0)}{host}{path}"` => `return value`
+  url-query-kept: discover.py: `    return m.group(0), host, path` => `    return value, "", ""`
   url-userinfo-kept: discover.py: `host = authority.rpartition("@")[2]` => `host = authority`
   url-at-after-host: discover.py: `    if "@" in tail:` => `    if False:`
-  url-host-unchecked: discover.py: `    if not URL_HOST.fullmatch(host):` => `    if False:`
+  url-host-unchecked: discover.py: `    if not HOST_LIST.fullmatch(host):` => `    if False:`
+  host-any-characters: discover.py: `HOST_LIST = re.compile(rf"{_HOSTPORT}(?:,{_HOSTPORT})*")` => `HOST_LIST = re.compile(r".+")`
+  encoded-path-kept: discover.py: `URL_PATH = re.compile(r"[A-Za-z0-9._~/-]*")` => `URL_PATH = re.compile(r".*")`
+  long-path-kept: discover.py: `(path if SHORT_PATH.fullmatch(path) else "")` => `path`
   env-any-name-shown: discover.py: `    if SHOWN_NAME.search(name):` => `    if True:`
-  env-any-value-shown: discover.py: `        if PLAIN_VALUE.fullmatch(value):` => `        if True:`
+  env-any-value-shown: discover.py: `        if len(value) <= 80 and HOST_LIST.fullmatch(value):` => `        if True:`
   glob-case-sensitive: discover.py: `fnmatch.fnmatchcase(name.lower(), str(g).lower())` => `fnmatch.fnmatchcase(name, str(g))`
+  glob-string-iterated: discover.py: `    if isinstance(globs, str):` => `    if False:`
   credentials-file-read: discover.py: `os.environ.get("AWS_CONFIG_FILE")` => `os.environ.get("AWS_SHARED_CREDENTIALS_FILE")`
   probes-by-default: discover.py: `if probe_local and label == "postgres":` => `if label == "postgres":`
   prod-without-asking: discover.py: `if is_prod and not yes_prod:` => `if False:`
@@ -206,15 +210,22 @@ class NoSecretTest(unittest.TestCase):
                                 ("DATABASE_URL", "postgres://u:pa/" + c + AT + "h/db"),
                                 ("MYSQL_URL", "mysql://u:pa?" + c + AT + "h/db"),
                                 ("POSTGRES_URL", "postgres://u:pa#" + c + AT + "h/db"),
+                                # No @: a colon is not a host character before a port number.
+                                ("REDIS_URL", "redis://:" + c + "/0"), ("DB_HOST", "h:" + c),
+                                # A token as a long path segment, and a ;password= percent-encoded in a short one.
+                                ("PROMETHEUS_REMOTE_URL", "https://h/v1/" + c), ("DB_PCT_URL", "postgres://h/d%3Bpw%3Dk9"),
                                 ("PGHOST", "db.example.test")):
                 os.environ[name] = value
             rc, out, err, inv = e.run()
         self.assertEqual(rc, 0, err)
         for where, text in (("inventory.md", inv), ("stdout", out), ("stderr", err)):
             self.assertNotIn(e.canary, text, where)
-        for name in ("MYSQL_PWD", "REDIS_PW", "PG_CONNECTION", "DB_JDBC_URL", "DATABASE_URL", "MYSQL_URL", "POSTGRES_URL"):
+        for name in ("MYSQL_PWD", "REDIS_PW", "PG_CONNECTION", "DB_JDBC_URL", "DATABASE_URL", "MYSQL_URL", "POSTGRES_URL",
+                     "REDIS_URL", "DB_HOST"):
             self.assertIn(f"env `{name}` = set (value not shown", inv)
         self.assertIn("env `DB_URL` = jdbc:postgresql://h/db", inv)
+        self.assertIn("env `PROMETHEUS_REMOTE_URL` = https://h · found by", inv)
+        self.assertIn("env `DB_PCT_URL` = postgres://h · found by", inv)
         self.assertIn("env `PGHOST` = db.example.test", inv)
 
     def test_a_url_with_several_hosts_or_a_named_port_does_not_stop_discover(self):
@@ -225,7 +236,7 @@ class NoSecretTest(unittest.TestCase):
             rc, _, err, inv = e.run()
         self.assertEqual(rc, 0, err)
         self.assertIn("env `MONGO_URL` = mongodb://h1:27017,h2:27017/db", inv)
-        self.assertIn("env `DATABASE_URL` = postgres://h:port/db", inv)
+        self.assertIn("env `DATABASE_URL` = set (value not shown", inv)   # a port is a number, or it is not shown
         self.assertNotIn(e.canary, inv)
 
 
@@ -233,15 +244,23 @@ class SanitizeUrlTest(unittest.TestCase):
     def test_only_scheme_host_and_path_come_back(self):
         s = discover.sanitize_url
         self.assertEqual(s("https://u:p" + AT + "h.example.test:8443/a/b?k=v#f"), "https://h.example.test:8443/a/b")
-        self.assertEqual(s("ssh://git" + AT + "host:org/repo.git"), "ssh://host:org/repo.git")
+        self.assertEqual(s("ssh://git" + AT + "host:22/org/repo.git"), "ssh://host:22/org/repo.git")
         self.assertEqual(s("jdbc:postgresql://h/db?user=u"), "jdbc:postgresql://h/db")
         self.assertEqual(s("http://[::1]:8080/"), "http://[::1]:8080/")
+        # An origin keeps a long path: checkouts are grouped by it. A percent-encoded one is dropped.
+        self.assertEqual(s("https://github.com/example-org/a-long-repository-name.git"),
+                         "https://github.com/example-org/a-long-repository-name.git")
+        self.assertEqual(s("https://h.example.test/a%3Bpw%3Dk9/repo.git"), "https://h.example.test")
+
+    def test_a_glob_list_given_as_one_string_is_one_glob(self):
+        self.assertTrue(discover.matches("Prod-us", "prod-*"))
+        self.assertFalse(discover.matches("kind-x", "prod-*"))
 
     def test_a_value_it_cannot_read_whole_comes_back_as_none(self):
         s = discover.sanitize_url
         for value in ("postgres://u:pa/ss" + AT + "h/db", "postgres://u:pa?ss" + AT + "h/db",
                       "postgres://u:pa#ss" + AT + "h/db", "jdbc:sqlserver://h:1433;user=u", "not a url",
-                      "x postgres://h/db", "https://h/users/" + AT + "me"):
+                      "x postgres://h/db", "https://h/users/" + AT + "me", "redis://:pw/0", "postgres://h:port/db"):
             self.assertIsNone(s(value), value)
 
 

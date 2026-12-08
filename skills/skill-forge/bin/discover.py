@@ -160,10 +160,13 @@ SECRET_NAME = re.compile(r"PASS|SECRET|TOKEN|KEY|CRED|AUTH|COOKIE|SESSION|PRIVAT
 # password under a name with no secret word (MYSQL_PWD), or a connection string.
 SHOWN_NAME = re.compile(r"(?:_|^PG)(?:URLS?|URI|ENDPOINT|HOSTS?|HOSTNAME|HOSTADDR|ADDR|ADDRESS|PORT|SITE|REGION|ZONE"
                         r"|BROKERS|SERVERS)$", re.I)
-PLAIN_VALUE = re.compile(r"[A-Za-z0-9][A-Za-z0-9.,:\[\]-]{0,79}")
+# A host is a name or an [IPv6] address with a numeric port at most, so neither
+# `redis://:pw/0` nor `DB_HOST=h:pw` reads as one.
+_HOSTPORT = r"(?:[A-Za-z0-9][A-Za-z0-9.-]*|\[[0-9A-Fa-f:.]+\])(?::\d{1,5})?"
+HOST_LIST = re.compile(rf"{_HOSTPORT}(?:,{_HOSTPORT})*")
 URL_START = re.compile(r"(?:jdbc:)?[a-z][a-z0-9+.-]*://", re.I)
-URL_HOST = re.compile(r"[A-Za-z0-9.,:\[\]-]+")
-URL_PATH = re.compile(r"[A-Za-z0-9._~/%+=-]*")
+URL_PATH = re.compile(r"[A-Za-z0-9._~/-]*")   # no %, = or +: an encoded ;password= is not a path
+SHORT_PATH = re.compile(r"(?:/[A-Za-z0-9._~-]{0,20})*")   # an env value's path: a longer segment may be a token
 MARKERS = [
     ("helm charts", ["Chart.yaml"]),
     ("kustomize", ["kustomization.yaml", "kustomization.yml"]),
@@ -214,13 +217,14 @@ def tilde(p: Path | str) -> str:
     return "~" + s[len(home):] if s == home or s.startswith(home + os.sep) else s
 
 
-def sanitize_url(value: str) -> str | None:
-    """Scheme, host, port and path, or None for a value this cannot read whole.
+def url_parts(value: str) -> tuple[str, str, str] | None:
+    """(scheme://, host, path), or None for a value this cannot read whole.
 
     Never the user:password, query or fragment. The host is what follows the
-    last @ before the first / ? or #, and holds host characters only; an @ after
-    it means the password held a / ? or #, so nothing is shown. A jdbc: prefix
-    is kept. No urlsplit: its .port raised on h1:1,h2:2 and on a named port."""
+    last @ before the first / ? or #, a host list with numeric ports only; an @
+    after it means the password held a / ? or #, so nothing is shown. A jdbc:
+    prefix is kept. No urlsplit: its .port raised on h1:1,h2:2 and on a named
+    port. A path with %, = or + is dropped, the host kept."""
     m = URL_START.match(value)
     if not m:
         return None
@@ -230,21 +234,28 @@ def sanitize_url(value: str) -> str | None:
     if "@" in tail:
         return None
     host = authority.rpartition("@")[2]
-    if not URL_HOST.fullmatch(host):
+    if not HOST_LIST.fullmatch(host):
         return None
     path = re.split(r"[?#]", tail, maxsplit=1)[0]
     if not URL_PATH.fullmatch(path):
         path = ""
-    return f"{m.group(0)}{host}{path}"
+    return m.group(0), host, path
+
+
+def sanitize_url(value: str) -> str | None:
+    """Scheme, host, port and path (url_parts), or None."""
+    p = url_parts(value)
+    return None if p is None else "".join(p)
 
 
 def shown_value(name: str, value: str) -> str:
     """What the inventory shows for an env var whose name holds no secret word."""
     if SHOWN_NAME.search(name):
-        url = sanitize_url(value) if URL_START.match(value) else None
-        if url is not None:
-            return url
-        if PLAIN_VALUE.fullmatch(value):
+        p = url_parts(value) if URL_START.match(value) else None
+        if p is not None:
+            start, host, path = p
+            return start + host + (path if SHORT_PATH.fullmatch(path) else "")
+        if len(value) <= 80 and HOST_LIST.fullmatch(value):
             return value
     return "set (value not shown: only a URL, host, port, site or region is)"
 
@@ -252,6 +263,8 @@ def shown_value(name: str, value: str) -> str:
 def matches(name: str, globs) -> bool:
     """fnmatch without case: fnmatch.fnmatch follows the file system, which is
     case-sensitive on macOS and Linux, so `Prod-us` missed `*prod*`."""
+    if isinstance(globs, str):   # prod_patterns = "*prod*": one glob, not its characters
+        globs = [globs]
     return any(fnmatch.fnmatchcase(name.lower(), str(g).lower()) for g in globs)
 
 
@@ -554,6 +567,7 @@ def markers(repo: Path, budget: int = 3000) -> dict:
         dirs[:] = [d for d in dirs if d not in SKIP_DIRS and (d != ".github" or depth == 0)] if depth < 4 else []
         names = files + (["workflows"] if Path(root).name == ".github" and (Path(root) / "workflows").is_dir() else [])
         for label, globs in MARKERS:
+            # File names, not context names: these keep the file system's case rule (matches() does not).
             n = sum(1 for f in names if any(fnmatch.fnmatch(f, g) for g in globs))
             if n:
                 counts[label] = counts.get(label, 0) + n
