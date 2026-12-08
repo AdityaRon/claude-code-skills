@@ -48,6 +48,7 @@ import re
 import shlex
 import sys
 import time
+import unicodedata
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -391,13 +392,21 @@ def sed_files(rest: list) -> list:
     return files if by_flag else files[1:]
 
 
-# Control, line-break and bidi characters. Transcript text (a file name, a version) is
-# data: escaped, it cannot start a report line of its own or reorder one.
-UNSAFE = re.compile("[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff]")
-
-
+# Transcript text (a file name, a version) is data. Each report line is escaped once,
+# where it is built: a backslash doubled, and each control, format (bidi, zero-width)
+# or line/paragraph separator character (Unicode Cc, Cf, Zl, Zp) written as \\xNN,
+# \\uNNNN or \\UNNNNNNNN, so it can neither start a line of its own nor reorder one.
 def safe(line: str) -> str:
-    return UNSAFE.sub(lambda m: f"\\x{ord(m.group()):02x}" if ord(m.group()) < 0x100 else f"\\u{ord(m.group()):04x}", line)
+    out = []
+    for ch in line:
+        if ch == "\\":
+            out.append("\\\\")
+        elif unicodedata.category(ch) in ("Cc", "Cf", "Zl", "Zp"):
+            o = ord(ch)
+            out.append(f"\\x{o:02x}" if o < 0x100 else f"\\u{o:04x}" if o < 0x10000 else f"\\U{o:08x}")
+        else:
+            out.append(ch)
+    return "".join(out)
 
 
 def shell_writes(p: Parsed) -> list:
@@ -648,7 +657,7 @@ def vkey(v: str) -> tuple:
 
 def analyse(s: Session, rx) -> dict:
     steps, edits, not_edits, writes, not_split, runs, inf_runs = [], [], [], [], [], [], []
-    shapes, unrecognised, answered = {}, [], 0
+    shapes, unrecognised, answered, unconfirmed = {}, [], 0, []
     for c in s.steps:
         row = {"step": c.step, "time": iso(c.t) if c.t else "?", "agent": c.agent, "tool": c.tool}
         answered += c.block is not None
@@ -663,6 +672,8 @@ def analyse(s: Session, rx) -> dict:
                 not_edits.append(c.step)
             elif kind == SHAPE:
                 unrecognised.append(c.step)
+            if kind in ("no result", SHAPE):
+                unconfirmed.append(c.step)
             steps.append(row)
             continue
         cmd = str(c.inp.get("command") or "")
@@ -715,7 +726,7 @@ def analyse(s: Session, rx) -> dict:
                          "not_edits": not_edits, "not_split": not_split},
         "commands": {"recorded": sorted(shapes.values(), key=lambda r: (-r["runs"], r["shape"])), "inferred": []},
         "test_runs": {"recorded": [{k: v for k, v in r.items() if k != "verdict"} for r in runs], "inferred": inf_runs},
-        "stale": stale(runs, edits, writes, inf_runs, not_split),
+        "stale": stale(runs, edits, writes, inf_runs, not_split, unconfirmed),
         "_unrecognised": unrecognised,
         "_answered": answered,
     }
@@ -725,7 +736,7 @@ def plural(n: int, word: str) -> str:
     return f"{n} {word}" + ("" if n == 1 else "s")
 
 
-def stale(runs: list, edits: list, writes: list, inf_runs: list = (), unread: list = ()) -> dict:
+def stale(runs: list, edits: list, writes: list, inf_runs: list = (), unread: list = (), unconfirmed: list = ()) -> dict:
     """Edits after the last clean run: no error recorded and a status that is the test's own.
     With none, an agent's usual `pytest | tail` included, the last masked run whose own
     summary says pass anchors an inferred list instead (runner-summary)."""
@@ -742,6 +753,10 @@ def stale(runs: list, edits: list, writes: list, inf_runs: list = (), unread: li
                            for r in runs if r["step"] > m]
         if later:
             text += f"; {label}: steps {', '.join(later)}"
+        unsure = [str(s) for s in unconfirmed if s > m]
+        if unsure:
+            text += (f"; {plural(len(unsure), 'edit call')} after it could not be confirmed (no result, or one "
+                     f"it does not read): steps {', '.join(unsure)}")
         skipped = [str(s) for s in unread if s > m]
         if skipped:
             text += (f"; {plural(len(skipped), 'command')} after it could not be read, so a write in "
@@ -792,19 +807,20 @@ def header_lines(pv: dict) -> list:
     # Fields escaped first, so the header's own line breaks are the only ones.
     lines = header(safe(pv["target"]), pv["window"], safe(pv["command"]), pv["rows"],
                    safe(pv["partial"]) if pv["partial"] else None).split("\n")
+    tail = []
     v = ", ".join(pv["versions"]) or "none recorded"
-    lines.append(f"# version: {v} (tested through {pv['tested_through']})"
+    tail.append(f"# version: {v} (tested through {pv['tested_through']})"
                  + ("; newer than tested, so the format may have changed" if pv["newer_than_tested"] else ""))
-    lines.append(f"# compactions: {pv['compactions']} (counted, not a gap)")
+    tail.append(f"# compactions: {pv['compactions']} (counted, not a gap)")
     agents = pv["subagents"]   # a long list is in --json; each step names its agent
-    lines.append(f"# subagents: {len(agents)}" + (f" ({', '.join(agents)})" if 0 < len(agents) <= 5
+    tail.append(f"# subagents: {len(agents)}" + (f" ({', '.join(agents)})" if 0 < len(agents) <= 5
                                                   else " (each step names its agent)" if agents else ""))
     if pv["live_seconds"] is not None:
-        lines.append(f"# live:    written {pv['live_seconds']} s ago"
+        tail.append(f"# live:    written {pv['live_seconds']} s ago"
                      + ("; its own pending forensics.py call is left out" if pv["own_call_left_out"] else ""))
     if pv["other_session_ids"]:
-        lines.append(f"# note:    {pv['other_session_ids']} records carry another sessionId (a resumed or forked session)")
-    return lines
+        tail.append(f"# note:    {pv['other_session_ids']} records carry another sessionId (a resumed or forked session)")
+    return lines + [safe(t) for t in tail]
 
 
 def listing(items: list, fmt) -> list:
@@ -812,7 +828,7 @@ def listing(items: list, fmt) -> list:
 
 
 def render(doc: dict) -> list:
-    out = header_lines(doc["provenance"])
+    head, out = header_lines(doc["provenance"]), []
     out += ["", "## Steps"]
     out += listing(doc["steps"], lambda r: f"  {r['step']:>3}  {r['time']}  {r['agent']:<10} {r['tool']:<12} {r['target']}  [{r['result']}]")
     if doc["other_calls"]:
@@ -844,7 +860,7 @@ def render(doc: dict) -> list:
     out += listing(st["recorded"], lambda e: f"  STALE step {e['step']}  {e['path']}  ({e['agent']})")
     out.append("inferred:")
     out += listing(st["inferred"], lambda w: f"  STALE step {w['step']}  {w['path']}  ({w['rule']}: {w['via']}, {w['agent']})")
-    return out
+    return head + [safe(x) for x in out]
 
 
 def projects_dir(arg: str | None) -> Path:
@@ -894,7 +910,8 @@ def stop(a, command: list, verdict: str, why: str, code: int) -> int:
     if a.json:
         emit(json.dumps({"provenance": {"command": shlex.join(command)}, "verdict": verdict, "why": why}, indent=1))
     else:
-        emit(header("transcript " + (a.transcript or f"session {a.session}"), "n/a: no transcript read", command, rows=verdict))
+        emit(header(safe("transcript " + (a.transcript or f"session {a.session}")), "n/a: no transcript read",
+                    safe(shlex.join(command)), rows=verdict))
         emit(safe(f"{verdict}: {why}"))
     return code
 
@@ -928,14 +945,14 @@ def do_report(a, command: list) -> int:
             emit(json.dumps({"provenance": doc["provenance"], "verdict": "VOID"}, indent=1))
         else:
             for ln in header_lines(doc["provenance"]):
-                emit(safe(ln))
+                emit(ln)
             emit(f"VOID: no result in this transcript has a shape this reads (tested through {TESTED_THROUGH}), so no section is printed")
         return EXIT_PARTIAL
     if a.json:
         emit(json.dumps(doc, indent=1))
     else:
         for ln in render(doc):
-            emit(safe(ln))
+            emit(ln)
     return EXIT_PARTIAL if partial else EXIT_OK
 
 
@@ -956,7 +973,7 @@ def do_list(a, command: list) -> int:
     now = datetime.now(timezone.utc)
     try:
         since = now - parse_duration(a.since)
-    except ValueError:
+    except (ValueError, OverflowError):
         emit(f"--since {a.since!r} is not a duration such as 7d or 12h", err=True)
         return EXIT_USAGE
     window = Window(since, now, bounds="file written in [start, end]")

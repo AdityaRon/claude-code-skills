@@ -5,12 +5,15 @@ Mutations that must turn this file red:
   no-error-is-pass: forensics.py: `NO_ERROR = "NO ERROR RECORDED"` => `NO_ERROR = "PASSED"`
   masked-pass-not-anchored: forensics.py: `        if not passed:` => `        if True:`
   masked-fail-anchors: forensics.py: `said.get(r["step"]) == "pass"]` => `said.get(r["step"]) in ("pass", "fail")]`
-  summaries-not-passed: forensics.py: `"stale": stale(runs, edits, writes, inf_runs, not_split),` => `"stale": stale(runs, edits, writes, (), not_split),`
+  summaries-not-passed: forensics.py: `"stale": stale(runs, edits, writes, inf_runs, not_split, unconfirmed),` => `"stale": stale(runs, edits, writes, (), not_split, unconfirmed),`
   subagent-ids-always-listed: forensics.py: `if 0 < len(agents) <= 5` => `if agents`
   unread-not-named: forensics.py: `        skipped = [str(s) for s in unread if s > m]` => `        skipped = []`
   cp-not-a-write: forensics.py: `        elif prog in ("cp", "install"):` => `        elif False:`
   restore-not-a-write: forensics.py: `        elif prog == "git" and first_arg(rest) == "restore":` => `        elif False:`
-  output-not-escaped: forensics.py: `UNSAFE = re.compile("[` => `UNSAFE = re.compile("(?!)[`
+  output-not-escaped: forensics.py: `elif unicodedata.category(ch) in ("Cc", "Cf", "Zl", "Zp"):` => `elif False:`
+  backslash-not-doubled: forensics.py: `            out.append("\\\\")` => `            out.append("\\")`
+  unconfirmed-not-named: forensics.py: `        unsure = [str(s) for s in unconfirmed if s > m]` => `        unsure = []`
+  overflow-raises: forensics.py: `    except (ValueError, OverflowError):` => `    except ValueError:`
   file-path-any-type: forensics.py: `if isinstance(v, str) and v), "?")` => `if v), "?")`
   later-verdict-dropped: forensics.py: `(f" ({said[r['step']]})" if said.get(r["step"]) in ("pass", "fail") else "")` => `""`
   bad-since-raises: forensics.py: `        emit(f"--since {a.since!r} is not a duration such as 7d or 12h", err=True)` => `        raise`
@@ -564,8 +567,31 @@ class Edits(Base):
         self.assertIn("2.1.339\\x0a# partial: no", out)
         self.assertNotIn("SECRETVAL", out)
 
+    def test_format_characters_and_backslashes_are_escaped(self):
+        t = Transcript()
+        t.write("/work/proj/a؜b⁠c.py", "x")      # a bidi mark and a word joiner
+        t.bash('echo hi > "d\\x0a.py"')                    # a literal backslash, not a newline
+        t.bash('echo hi > "e\n.py"')                       # a real newline
+        rc, out, _ = self.report(t)
+        self.assertNotIn("؜", out)
+        self.assertNotIn("⁠", out)
+        self.assertIn("/work/proj/a\\u061cb\\u2060c.py", out)
+        self.assertIn("d\\\\x0a.py", out)                   # shown as d\\x0a.py
+        self.assertIn("e\\x0a.py", out)                     # shown as e\x0a.py: the two differ
+
+    def test_an_edit_call_with_no_result_after_the_clean_run_is_named(self):
+        t = Transcript()
+        t.bash("pytest -q")
+        t.call("Edit", {"file_path": "/work/proj/z.py", "old_string": "a", "new_string": "b"})
+        rc, d = self.doc(t)
+        self.assertIn("1 edit call after it could not be confirmed (no result, or one it does not read): steps 2",
+                      d["stale"]["note"])
+
     def test_bad_input_is_a_line_not_a_traceback(self):
         rc, out, err = self.engine("list", "--since", "bad")
+        self.assertEqual(rc, forensics.EXIT_USAGE)
+        self.assertIn("is not a duration", err)
+        rc, out, err = self.engine("list", "--since", "9" * 400 + "d")   # parses, then overflows
         self.assertEqual(rc, forensics.EXIT_USAGE)
         self.assertIn("is not a duration", err)
         t = Transcript()
