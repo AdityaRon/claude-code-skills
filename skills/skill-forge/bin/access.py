@@ -81,23 +81,31 @@ def origin(url: str) -> tuple:
     return (u.scheme.lower(), (u.hostname or "").lower(), port)
 
 
+def shown_origin(url: str) -> str:
+    """scheme://host:port of a URL, for a message: no user, path or query."""
+    scheme, host, port = origin(url)
+    return f"{scheme}://{host or '?'}" + (f":{port}" if isinstance(port, int) else "")
+
+
 class SameOriginRedirects(urllib.request.HTTPRedirectHandler):
     """Follows a redirect only to the request's own scheme, host and port.
     urlopen copied a request's headers, Authorization included, to wherever
     Location pointed, and an expired SSO session redirects to its login host. A
-    redirect elsewhere is AccessAuth, naming the host and sending it nothing."""
+    redirect elsewhere is AccessAuth, naming both origins and sending it nothing."""
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         if origin(newurl) != origin(req.full_url):
             fp.close()
-            host = urllib.parse.urlsplit(newurl).hostname or "another host"
-            raise AccessAuth(f"HTTP {code} redirect to {host}, another host: not followed, and nothing was sent "
-                             "there (an expired login redirects to its sign-in page)")
+            raise AccessAuth(f"HTTP {code} redirect from {shown_origin(req.full_url)} to {shown_origin(newurl)}, "
+                             "another origin: not followed, and nothing was sent there (an expired login "
+                             "redirects to its sign-in page; a server moving http to https does too)")
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
 OPENER = urllib.request.build_opener(SameOriginRedirects)
 # Installed rather than called, so urlopen stays the one seam (each engine's tests stub it).
+# This sets the redirect rule for every urlopen in the process that imports this file:
+# in a drafted skill that is the engine alone.
 urllib.request.install_opener(OPENER)
 
 

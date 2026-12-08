@@ -34,6 +34,8 @@ Mutations that must turn this file red:
   same-host-refused: access.py: `        if origin(newurl) != origin(req.full_url):` => `        if True:`
   port-ignored: access.py: `    return (u.scheme.lower(), (u.hostname or "").lower(), port)` => `    return (u.scheme.lower(), (u.hostname or "").lower())`
   opener-not-installed: access.py: `urllib.request.install_opener(OPENER)` => `pass`
+  scheme-ignored: access.py: `    return (u.scheme.lower(), (u.hostname or "").lower(), port)` => `    return ("", (u.hostname or "").lower(), port)`
+  unreadable-port-raises: access.py: `        port = object()` => `        raise`
 """
 from __future__ import annotations
 
@@ -48,6 +50,7 @@ import textwrap
 import threading
 import time
 import unittest
+import urllib.request
 from contextlib import redirect_stderr
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -575,7 +578,7 @@ class RedirectTest(unittest.TestCase):
             with self.assertRaises(access.AccessAuth) as cm:
                 r.get("/hop/x", headers={"Authorization": "Bearer " + TOKEN})
         self.assertEqual(Elsewhere.seen, [])
-        self.assertIn("redirect to 127.0.0.1, another host", str(cm.exception))
+        self.assertIn(f"to http://127.0.0.1:{srv.server_address[1]}, another origin", str(cm.exception))
         self.assertNotIn(TOKEN, str(cm.exception))
 
     def test_a_redirect_on_the_same_origin_is_followed_with_its_headers(self):
@@ -585,6 +588,21 @@ class RedirectTest(unittest.TestCase):
             status, _, _ = r.get("/hop/x", headers={"Authorization": "Bearer " + TOKEN})
         self.assertEqual(status, 200)
         self.assertEqual(Api.seen[-1], ("/prom/api/v1/query", "Bearer " + TOKEN))
+
+    def refused(self, start, newurl):
+        req = urllib.request.Request(start, headers={"Authorization": "Bearer " + TOKEN})
+        with self.assertRaises(access.AccessAuth) as cm:
+            access.SameOriginRedirects().redirect_request(req, io.BytesIO(), 302, "Found", {}, newurl)
+        self.assertNotIn(TOKEN, str(cm.exception))
+        return str(cm.exception)
+
+    def test_a_redirect_that_changes_only_the_scheme_is_another_origin(self):
+        msg = self.refused("http://h.test:8443/a", "https://h.test:8443/b?sig=k9")
+        self.assertIn("from http://h.test:8443 to https://h.test:8443, another origin", msg)
+        self.assertNotIn("sig=", msg)
+
+    def test_a_location_with_a_port_it_cannot_read_is_refused_not_raised(self):
+        self.assertIn("to http://h.test, another origin", self.refused("http://h.test/a", "http://h.test:99999/b"))
 
 
 class CurlConfigTest(unittest.TestCase):
