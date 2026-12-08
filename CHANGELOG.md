@@ -1,5 +1,8 @@
 # Changelog
 
+From v1.0.1 on, each release's notes are on
+[GitHub Releases](https://github.com/AdityaRon/claude-code-skills/releases).
+
 ## v1.0.0 (2026-11-15)
 
 Split out of claude-code-harness at 6699a5c (issue #237 there, step 5).
