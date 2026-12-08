@@ -571,12 +571,12 @@ class Edits(Base):
 
     def test_format_characters_and_backslashes_are_escaped(self):
         t = Transcript()
-        t.write("/work/proj/a؜b⁠c.py", "x")      # a bidi mark and a word joiner
+        t.write("/work/proj/a\u061cb\u2060c.py", "x")      # a bidi mark and a word joiner
         t.bash('echo hi > "d\\x0a.py"')                    # a literal backslash, not a newline
         t.bash('echo hi > "e\n.py"')                       # a real newline
         rc, out, _ = self.report(t)
-        self.assertNotIn("؜", out)
-        self.assertNotIn("⁠", out)
+        self.assertNotIn("\u061c", out)
+        self.assertNotIn("\u2060", out)
         self.assertIn("/work/proj/a\\u061cb\\u2060c.py", out)
         self.assertIn("d\\\\x0a.py", out)                   # shown as d\\x0a.py
         self.assertIn("e\\x0a.py", out)                     # shown as e\x0a.py: the two differ
