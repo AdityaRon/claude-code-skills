@@ -594,8 +594,10 @@ def installed_copy(sk: Skill) -> bool:
     return not (sk.root / "forge.toml").is_file() and sk.root.resolve().parent == skills
 
 
-def find_harness(path: Path) -> Path | None:
-    """The public harness clone that holds PATH, if any."""
+def find_harness(path: Path, public: bool = False) -> Path | None:
+    """The public harness clone that holds PATH, if any. A versioned ~/.claude also holds
+    skills/skill-forge/SKILL.md (the installed skill), so with PUBLIC the layout has to be
+    the clone's (install.sh at the root) or origin has to name a public repo."""
     p = path
     while not p.exists() and p != p.parent:
         p = p.parent
@@ -603,10 +605,11 @@ def find_harness(path: Path) -> Path | None:
     if top.returncode != 0:
         return None
     root = Path(top.stdout.strip())
-    if (root / "skills" / "skill-forge" / "SKILL.md").is_file():
-        return root
+    own = (root / "skills" / "skill-forge" / "SKILL.md").is_file()
     url = subprocess.run(["git", "-C", str(root), "remote", "get-url", "origin"], capture_output=True, text=True).stdout
-    return root if "claude-code-harness" in url else None
+    if public:
+        return root if "claude-code-harness" in url or "claude-code-skills" in url or own and (root / "install.sh").is_file() else None
+    return root if own or "claude-code-harness" in url else None
 
 
 def installed_from(repo: Path, ref: str) -> Path | None:
