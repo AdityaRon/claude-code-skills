@@ -98,13 +98,13 @@ read. That is not a pass.
 
 | # | convention | the check |
 |---|---|---|
-| C1 | read-only by default; a write needs `--apply`, and without it prints what would change | a write verb needs `--apply` and a dry-run test |
+| C1 | read-only by default; a write needs `--apply`, and without it prints what would change | a script with a write verb names `--apply`, and a dry-run test exists (not whether each write sits behind it) |
 | C2 | SQL read-only in layers: role, READ ONLY, allowlist, nested-write scan | `--self-test` exists and passes |
 | C3 | no stored credentials; borrowed identity; secrets by env or stdin | no secret-named flag, argv secret or secret shape |
 | C4 | a write and its audit row in one transaction | a test says so |
 | C5 | guards against confident wrong answers | each required guard has a `test_guard_<id>` |
 | C6 | a provenance header opens every output | the engine calls `header()` (shell: prints `# target:`); a golden test |
-| C7 | every print goes through the masker | no `print` in an engine (shell: pipes through `mask.py --filter`); a planted-pattern test |
+| C7 | every print goes through the masker | no `print`, fd 1/2 write or child that inherits stdout in an engine (shell: pipes through `mask.py --filter`); a planted-pattern test |
 | C8 | thin SKILL.md, thick engine, literal trigger phrasings | `Use when` in the description; line budget; `--help` |
 | C9 | a test file per script; mutations listed; no real clients in tests | the files, the lists, a quoting test where shell or SQL is built |
 | C10 | a self-contained folder | anything outside goes through a declared env var; every script of its own SKILL.md runs is one the lint read |

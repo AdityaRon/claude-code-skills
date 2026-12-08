@@ -60,6 +60,18 @@ Mutations that must turn this file red (deleting any check must be seen):
   unread-unlisted: skill_lint.py: `sk.unread.append(rel.as_posix())` => `pass`
   warn-hidden: skill_lint.py: `if verdict == "PASS" and all(statuses.get(c) == "N/A" for c in ENGINE_CHECKS):` => `if False:`
   nondir-not-skipped: skill_lint.py: `if not root.is_dir():` => `if False:`
+  nothing-linted-passes: skill_lint.py: `    if not out:` => `    if False:`
+  raw-output-unread: skill_lint.py: `    if name in RAW_OUTPUT:` => `    if name == "print":`
+  spawn-unjudged: skill_lint.py: `    return not (isinstance(cap, ast.Constant) and cap.value is True)` => `    return False`
+  spawn-capture-ignored: skill_lint.py: `    return not (isinstance(cap, ast.Constant) and cap.value is True)` => `    return True`
+  capture-any-value: skill_lint.py: `cap.value is True)` => `cap.value is not None)`
+  stdout-any-value: skill_lint.py: `        return ast.unparse(kw["stdout"]) in INHERITED` => `        return False`
+  kwargs-judged: skill_lint.py: `    if name not in SPAWNS or any(k.arg is None for k in node.keywords):` => `    if name not in SPAWNS:`
+  writelines-unread: skill_lint.py: `              "sys.stdout.writelines", "sys.stderr.writelines",` => ``
+  buffer-unread: skill_lint.py: `              "sys.stdout.buffer.write", "sys.stderr.buffer.write",` => ``
+  buffer-writelines-unread: skill_lint.py: `              "sys.stdout.buffer.writelines", "sys.stderr.buffer.writelines",` => ``
+  os-unread: skill_lint.py: `              "os.write", "os.writev", "os.system"}` => `              }`
+  popen-unread: skill_lint.py: `"subprocess.check_call", "subprocess.Popen"}` => `"subprocess.check_call"}`
   parse-warnings-echoed: skill_lint.py: `warnings.filterwarnings("ignore", message=".*invalid escape sequence")` => `pass`
   verb-anywhere: skill_lint.py: `_KFLAGS + r"\\s+(?:apply|` => `r"[^\\n|;&]*?\\s(?:apply|`
   curl-body-unseen: skill_lint.py: `(?:-d|-F|-T|--data(?:-raw|-binary|-urlencode|-ascii)?` => `(?:--nodata(?:-x)?`
@@ -117,6 +129,18 @@ def uses(root: Path, value: str) -> None:
     """Put `uses = VALUE` first in ROOT's forge.toml, keeping the rest."""
     toml = root / "forge.toml"
     toml.write_text(f"uses = {value}\n" + (toml.read_text() if toml.exists() else ""))
+
+
+
+RAW = ["print('x')", "sys.stdout.write(s)", "sys.stderr.write(s)", "stdout.write(s)", "stderr.write(s)",
+       "sys.stdout.writelines(l)", "sys.stderr.writelines(l)", "sys.stdout.buffer.write(b)",
+       "sys.stderr.buffer.write(b)", "sys.stdout.buffer.writelines(l)", "sys.stderr.buffer.writelines(l)",
+       "os.write(1, b)", "os.writev(1, l)", "os.system('ls')", "subprocess.run(c)", "subprocess.call(c)",
+       "subprocess.check_call(c)", "subprocess.Popen(c)", "subprocess.run(c, capture_output=False)",
+       "subprocess.run(c, capture_output=cap)", "subprocess.run(c, stdout=None)",
+       "subprocess.run(c, stdout=sys.stdout)", "subprocess.Popen(c, stdout=sys.__stderr__)"]
+NOT_RAW = ["mask.emit('x')", "subprocess.run(c, capture_output=True)", "subprocess.run(c, stdout=subprocess.PIPE)",
+           "subprocess.Popen(c, stdout=f)", "subprocess.run(c, **kw)", "subprocess.check_output(c)", "log.write(s)"]
 
 
 class Workdir:
@@ -617,11 +641,24 @@ class CliTest(unittest.TestCase):
         self.assertEqual(err.strip().splitlines(), [f"skill_lint: {root / 'SKILL.md'} is not a directory, skipped"])
         self.assertIn(f"{root}: PASS (0 FAIL, 0 WAIVED, 0 N/A)", out)
 
+    def test_nothing_linted_is_not_a_pass(self):
+        # Every argument skipped once exited 0 with rows: 0, which reads as a clean lint.
+        rc, out, err = self.main("/no/such/skill")
+        self.assertEqual(rc, skill_lint.EXIT_ABSENT, out + err)
+        self.assertIn("nothing linted", err)
+
     def test_json_carries_the_verdict_and_na_count(self):
         with Workdir() as root:
             rc, out, _ = self.main("--json", str(root))
         r = json.loads(out)[str(root)]
         self.assertEqual((rc, r["verdict"], r["na"], r["checks"]["C1"]["status"]), (0, "PASS", 0, "PASS"))
+
+
+class RawOutputTest(unittest.TestCase):
+    def test_each_way_to_the_terminal_is_raw_output_and_the_masked_ones_are_not(self):
+        import ast
+        for src, want in [(s, True) for s in RAW] + [(s, False) for s in NOT_RAW]:
+            self.assertIs(skill_lint.raw_output(ast.parse(src).body[0].value), want, src)
 
 
 class ParseTest(unittest.TestCase):

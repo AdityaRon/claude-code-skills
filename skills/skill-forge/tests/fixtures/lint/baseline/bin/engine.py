@@ -51,7 +51,7 @@ def main(argv=None) -> int:
     if a.cmd == "flip" and not a.apply:
         rows = ["would run: " + sql]
     elif a.cmd == "flip":
-        subprocess.run(["psql", "-X", "-v", "ON_ERROR_STOP=1"], input=sql, text=True, check=True)
+        subprocess.run(["psql", "-X", "-v", "ON_ERROR_STOP=1"], input=sql, text=True, check=True, capture_output=True)
     else:
         out = subprocess.run(["psql", "-X", "--csv"], input=sql, text=True, capture_output=True).stdout
         rows = out.splitlines()[1:]
