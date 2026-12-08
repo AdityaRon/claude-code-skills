@@ -15,7 +15,7 @@ Mutations that must turn this file red:
   marker-path-ignored: forge.py: ` or marker.read_text().strip() != str(out.resolve()):` => `:`
   force-follows-symlink: forge.py: `    if out.is_symlink():` => `    if False:`
   marker-installed: forge.py: `ignore=shutil.ignore_patterns("__pycache__", MARKER))` => `ignore=shutil.ignore_patterns("__pycache__"))`
-  marker-fingerprinted: forge.py: ` and str(p.relative_to(d)) != MARKER)` => `)`
+  marker-fingerprinted: forge.py: ` and p.name != MARKER)` => `)`
   reserved-word-allowed: forge.py: `        if word in name:` => `        if False:`
   trailing-dash-allowed: forge.py: `    if name.endswith("-") or "--" in name:` => `    if "--" in name:`
   double-dash-allowed: forge.py: `    if name.endswith("-") or "--" in name:` => `    if name.endswith("-"):`
@@ -31,7 +31,7 @@ Mutations that must turn this file red:
   link-in-draft-allowed: forge.py: `        if p.is_symlink():` => `        if False:`
   draft-link-allowed: forge.py: `    if d.is_symlink():` => `    if False:`
   dest-link-allowed: forge.py: `    if dest.is_symlink():` => `    if False:`
-  control-char-allowed: forge.py: `unicodedata.category(ch) in ("Cc", "Cf")` => `False`
+  control-char-allowed: forge.py: `unicodedata.category(ch) in ("Cc", "Cf", "Cs")` => `False`
   breakout-text-allowed: forge.py: `        if token in text:` => `        if False:`
   backtick-allowed: forge.py: `("`", "a backtick` => `("Q", "a backtick`
   backslash-allowed: forge.py: `("\\\\", "a backslash` => `("Q", "a backslash`
@@ -47,6 +47,17 @@ Mutations that must turn this file red:
   description-cap-wrong: forge.py: `DESCRIPTION_MAX = 1024` => `DESCRIPTION_MAX = 4096`
   back-test-tags-kept: forge.py: `question = re.sub(r"<(?=/?[A-Za-z])", " ", question)[:200]` => `question = question[:200]`
   back-test-question-uncut: forge.py: `question)[:200].strip()` => `question).strip()`
+  back-test-chars-kept: forge.py: `question = "".join(c for c in question if unicodedata.category(c) not in ("Cc", "Cf", "Cs"))` => `question = question`
+  nested-marker-listed: forge.py: `p.name != MARKER)` => `str(p.relative_to(d)) != MARKER)`
+  marker-link-allowed: forge.py: `marker.is_symlink() or not marker.is_file()` => `not marker.is_file()`
+  front-unchecked: forge.py: `        check_front(skill_lint.load(d).front)` => `        pass`
+  front-name-unchecked: forge.py: `    check_name(str(front.get("name", "")))` => `    pass`
+  front-empty-allowed: forge.py: `    if not desc.strip():` => `    if False:`
+  front-length-allowed: forge.py: `    if len(desc) > DESCRIPTION_MAX:` => `    if False:`
+  front-tag-allowed: forge.py: `    if XML_TAG.search(desc):` => `    if False:`
+  toml-question-unchecked: forge.py: `        check_text("forge.toml's question", str(m.get("question", "")))` => `        pass`
+  surrogate-allowed: forge.py: `if unicodedata.category(ch) in ("Cc", "Cf", "Cs"):` => `if unicodedata.category(ch) in ("Cc", "Cf"):`
+  toml-ascii-escapes: forge.py: `json.dumps(str(v), ensure_ascii=False)` => `json.dumps(str(v))`
   dot-claude-is-the-clone: forge.py: `find_harness(dest, public=True)` => `find_harness(dest)`
   public-flag-ignored: skill_lint.py: `    if public:` => `    if False:`
   public-remote-ignored: skill_lint.py: ` or "claude-code-skills" in url or own and` => ` or own and`
@@ -583,6 +594,83 @@ class InputTest(unittest.TestCase):
             self.assertEqual((rc, err), (0, ""), out)
             self.assertIn("back-test: drafted metrics-query as x-tool", out)
 
+    def test_a_back_test_strips_characters_before_it_looks_for_tokens(self):
+        # A zero-width space or a tab between the parts of a refused token: stripped
+        # after the token loop, they would leave the token whole for draft to refuse.
+        with Tmp() as tmp:
+            d = forge.draft("metrics-query", "job-latency", "why is it slow", out=tmp / "d")
+            lines = (d / "SKILL.md").read_text().splitlines(keepends=True)
+            i = next(n for n, ln in enumerate(lines) if ln.startswith("description:"))
+            lines[i] = 'description: Use when asked x "​"" y {​{ z "\t"" w. More.\n'
+            (d / "SKILL.md").write_text("".join(lines))
+            rc, out, err = quiet(forge.main, ["compare", "--archetype", "metrics-query", str(d)])
+            self.assertEqual((rc, err), (0, ""), out)
+
+    def test_a_nested_marker_is_listed_as_install_copies_it(self):
+        with Tmp() as tmp:
+            d = forge.draft("metrics-query", "job-latency", "why is this job slow", out=tmp / "draft" / "job-latency")
+            (d / "bin" / forge.MARKER).write_text("x\n")
+            verify_stubbed(d)
+            dest = tmp / "skills" / "job-latency"
+            rc, out, err = quiet(forge.install, d, dest, True)
+            self.assertEqual(rc, 0, out + err)
+            installed = sorted(str(p.relative_to(dest)) for p in dest.rglob("*") if p.is_file())
+            self.assertEqual(installed, forge.draft_files(d))
+            self.assertNotIn(f"bin/{forge.MARKER}", out)
+
+    def test_force_refuses_a_marker_that_is_a_symlink(self):
+        with Tmp() as tmp:
+            out = tmp / "d"
+            forge.draft("runbook", "job-latency", "why is it slow", out=out)
+            real = tmp / "marker.txt"
+            real.write_text(str(out.resolve()) + "\n")
+            (out / forge.MARKER).unlink()
+            (out / forge.MARKER).symlink_to(real)
+            with self.assertRaisesRegex(ValueError, "not a draft this command wrote"):
+                forge.draft("runbook", "job-latency", "why is it slow", out=out, force=True)
+            self.assertTrue((out / "SKILL.md").is_file())
+
+    def test_install_checks_skill_md_and_the_question_by_the_format(self):
+        def front(field, value):
+            def edit(md, toml):
+                lines = md.splitlines(keepends=True)
+                i = next(n for n, ln in enumerate(lines) if ln.startswith(field + ":"))
+                lines[i] = f"{field}: {value}\n"
+                return "".join(lines), toml
+            return edit
+        cases = {
+            "reserves 'claude'": front("name", "claude-latency"),
+            "holds an XML tag": front("description", "Use when asked <b>why</b> it is slow."),
+            "characters; the Agent Skills format allows 1024": front("description", "Use when asked " + "why is it slow " * 80),
+            "has no description": front("description", ""),
+            "forge.toml's question holds a control": lambda md, toml: (md, toml.replace('question = "why is it slow"', 'question = "why\\nis it slow"', 1)),
+        }
+        with Tmp() as tmp:
+            for why, edit in cases.items():
+                d = forge.draft("runbook", "job-latency", "why is it slow", out=tmp / why.split()[0].strip("'.;") / "job-latency")
+                md, toml = edit((d / "SKILL.md").read_text(), (d / "forge.toml").read_text())
+                self.assertNotEqual((md, toml), ((d / "SKILL.md").read_text(), (d / "forge.toml").read_text()), why)
+                (d / "SKILL.md").write_text(md)
+                (d / "forge.toml").write_text(toml)
+                rc, out, err = quiet(forge.install, d, tmp / "skills" / why.split()[0].strip("'.;"), True)
+                self.assertEqual(rc, mask.EXIT_REFUSED, why)
+                self.assertIn(why, err, why)
+
+    def test_a_surrogate_in_the_question_is_refused_before_force_removes_anything(self):
+        with Tmp() as tmp:
+            d = forge.draft("runbook", "job-latency", "why is it slow", out=tmp / "d")
+            before = (d / "SKILL.md").read_bytes()
+            # The refusal itself, not the UnicodeEncodeError (also a ValueError) a write raises after rmtree.
+            with self.assertRaisesRegex(ValueError, "holds a control, format or surrogate character"):
+                forge.draft("runbook", "job-latency", "why \udcff slow", out=d, force=True)
+            self.assertEqual((d / "SKILL.md").read_bytes(), before)
+
+    def test_a_question_outside_ascii_round_trips_through_forge_toml(self):
+        with Tmp() as tmp:
+            q = "why is the café job slow \U0001F600"
+            d = forge.draft("runbook", "job-latency", q, out=tmp / "d")
+            self.assertEqual(forge.read_toml(d / "forge.toml")["question"], q)
+
     def test_verify_without_mutations_does_not_say_verified_for_install(self):
         with Tmp() as tmp:
             d = self.draft(tmp)
@@ -781,13 +869,15 @@ class CompareTest(unittest.TestCase):
         self.assertIn("REFUSED", err)
 
     def test_archetype_back_test_drafts_compares_and_cleans_up(self):
-        before = set(Path(tempfile.gettempdir()).glob("forge-compare.*"))
-        with Tmp():
-            rc, out, err = quiet(forge.main, ["compare", "--archetype", "metrics-query", str(HAND)])
-        self.assertEqual(rc, 0, out + err)
-        self.assertIn("back-test: drafted metrics-query as hand-metrics-draft", out)
-        self.assertIn("$HAND_METRICS_DRAFT_* variables", out)
-        self.assertEqual(set(Path(tempfile.gettempdir()).glob("forge-compare.*")), before)
+        with Tmp() as tmp:
+            private = tmp / "systmp"   # its own temp folder: another compare on the machine is not this one's leftover
+            private.mkdir()
+            with mock.patch.object(tempfile, "tempdir", str(private)):
+                rc, out, err = quiet(forge.main, ["compare", "--archetype", "metrics-query", str(HAND)])
+            self.assertEqual(rc, 0, out + err)
+            self.assertIn("back-test: drafted metrics-query as hand-metrics-draft", out)
+            self.assertIn("$HAND_METRICS_DRAFT_* variables", out)
+            self.assertEqual(list(private.iterdir()), [])
 
     def test_numbers_leave_out_headers_quotes_times_and_masked_ids(self):
         out = '# rows:    5 series\n{instance="10.0.0.1:9090"}  41.5\nlast at 2026-11-11T10:00:00Z <masked-3> -7\n'

@@ -34,10 +34,13 @@ install.sh puts them so they never sit under ~/.claude/skills and trigger.
 A draft carries its own copies of mask.py, python.sh, tests/run.py and
 tests/test_mask.py (and sqlguard.py with its test where the archetype runs
 SQL), so it installs one folder at a time. Rendering fails on any {{placeholder}}
-left over. A name must be 3 to 41 characters of a-z, 0-9 and dashes, with no
-double or trailing dash and no "anthropic" or "claude"; a question or --not-for
-cannot hold a control or format character, a backtick, a backslash, a triple
-quote or doubled braces, which would break out of the engine source or SKILL.md.
+left over. A name must be 3 to 41 characters of a-z, 0-9 and dashes, starting with a
+letter, with no double or trailing dash and no "anthropic" or "claude"; a
+question or --not-for cannot hold a control, format or surrogate character, a
+backtick, a backslash, a triple quote or doubled braces, which would break out
+of the engine source or SKILL.md, nor an XML tag, and the description they make
+is at most 1,024 characters (the Agent Skills format's rules). install checks
+SKILL.md's name and description and forge.toml's question by the same rules.
 A draft holding a symlink, or a draft or --dest that is one, is refused.
 install refuses the public harness clone (a git root with install.sh and
 skills/skill-forge, or an origin naming claude-code-harness or claude-code-skills;
@@ -97,13 +100,25 @@ def check_name(name: str) -> None:
 
 def check_text(label: str, text: str) -> None:
     for ch in text:
-        if unicodedata.category(ch) in ("Cc", "Cf"):
-            raise ValueError(f"{label} holds a control or format character (U+{ord(ch):04X}); it cannot be written into source or SKILL.md")
+        if unicodedata.category(ch) in ("Cc", "Cf", "Cs"):
+            raise ValueError(f"{label} holds a control, format or surrogate character (U+{ord(ch):04X}); it cannot be written into source or SKILL.md")
     for token, why in BAD_TEXT:
         if token in text:
             raise ValueError(f"{label} holds {token!r}: {why}; reword it")
     if XML_TAG.search(text):
         raise ValueError(f"{label} holds an XML tag, which the Agent Skills format does not allow in a description; reword it")
+
+
+def check_front(front: dict) -> None:
+    """SKILL.md's frontmatter by the Agent Skills format: what Claude Code reads, which the user may edit after draft."""
+    check_name(str(front.get("name", "")))
+    desc = str(front.get("description", ""))
+    if not desc.strip():
+        raise ValueError("SKILL.md has no description; the Agent Skills format requires one")
+    if len(desc) > DESCRIPTION_MAX:
+        raise ValueError(f"SKILL.md's description is {len(desc)} characters; the Agent Skills format allows {DESCRIPTION_MAX}")
+    if XML_TAG.search(desc):
+        raise ValueError("SKILL.md's description holds an XML tag, which the Agent Skills format does not allow")
 
 
 def check_tree(d: Path) -> None:
@@ -143,7 +158,7 @@ def toml_value(v) -> str:
         return "true" if v else "false"
     if isinstance(v, (list, tuple)):
         return "[" + ", ".join(toml_value(x) for x in v) + "]"
-    return json.dumps(str(v))
+    return json.dumps(str(v), ensure_ascii=False)   # TOML rejects JSON's surrogate-pair escapes
 
 
 def render(text: str, values: dict, where: str) -> str:
@@ -256,7 +271,7 @@ def record(name: str, question: str, arch: str, dest: Path) -> Path:
 
 
 def draft_files(d: Path) -> list[str]:
-    return sorted(str(p.relative_to(d)) for p in d.rglob("*") if p.is_file() and "__pycache__" not in p.parts and str(p.relative_to(d)) != MARKER)
+    return sorted(str(p.relative_to(d)) for p in d.rglob("*") if p.is_file() and "__pycache__" not in p.parts and p.name != MARKER)
 
 
 def fingerprint(d: Path) -> str:
@@ -277,6 +292,8 @@ def install(d: Path, dest: Path | None, apply: bool) -> int:
     try:
         check_name(name)
         check_tree(d)
+        check_front(skill_lint.load(d).front)
+        check_text("forge.toml's question", str(m.get("question", "")))
     except ValueError as e:
         emit(f"REFUSED: {e}", err=True)
         return EXIT_REFUSED
@@ -583,10 +600,12 @@ def compare_archetype(arch: str, existing: Path, **kw) -> int:
     if not re.match(r"[a-z]", name):
         name = "x-" + name
     question = sk.front.get("description", "").split(".")[0] or f"what {sk.name} answers"
-    for token, _ in BAD_TEXT:   # the existing skill's words are not checked; the throwaway draft's are
+    # The existing skill's words are not checked; the throwaway draft's are. Characters
+    # go first, so a token they split (" U+200B "") is whole when the loop looks.
+    question = "".join(c for c in question if unicodedata.category(c) not in ("Cc", "Cf", "Cs"))
+    for token, _ in BAD_TEXT:
         while token in question:
             question = question.replace(token, " ")
-    question = "".join(c for c in question if unicodedata.category(c) not in ("Cc", "Cf"))
     question = re.sub(r"<(?=/?[A-Za-z])", " ", question)[:200].strip() or "what it answers"
     name = re.sub(r"-+", "-", name)
     for word in RESERVED:
