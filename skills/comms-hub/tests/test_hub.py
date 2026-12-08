@@ -119,6 +119,7 @@ Mutations (run.py --mutate applies each and expects this file to fail):
                 m = d.get("message")` => `                m = d.get("message")`
   tick-message-shape-unchecked: hub.py: `c = m.get("content") if isinstance(m, dict) else None` => `c = (m or {}).get("content")`
   tick-text-type-unchecked: hub.py: ` and isinstance(b.get("text"), str))` => `)`
+  tick-any-record-type: hub.py: `if d.get("type") == "user" and isinstance(c, str)` => `if isinstance(c, str)`
   context-dropped-after-boundary: hub.py: `nothing has run since the latest", context]` => `nothing has run since the latest"]`
   baseline-of-the-first-compaction: hub.py: `count, base, when, after = count + 1, None, d.get("timestamp") or "", True` => `count, base, when, after = count + 1, base, when or d.get("timestamp") or "", base is None`
   subagent-transcript-counts: hub.py: `root.glob("*/*.jsonl")` => `root.glob("**/*.jsonl")`
@@ -903,8 +904,9 @@ class Compaction(unittest.TestCase):
     def test_a_row_the_finder_cannot_read_skips_itself(self):
         # Each row holds the prompt and "user", so it reaches json.loads: one too deep
         # to parse, one that is not an object, one whose message is not an object,
-        # and one with a text block that is not a string beside one that does not
-        # start with the prompt. None is a tick, so the one after them is found.
+        # one with a text block that is not a string beside one that does not start
+        # with the prompt, and a record that is not a user turn. None is a tick, so
+        # the one after them is found.
         import json as _json
         real_loads = _json.loads
 
@@ -922,6 +924,7 @@ class Compaction(unittest.TestCase):
                          + _json.dumps({"type": "user", "message": "comms-hub tick"}) + "\n"
                          + _json.dumps({"type": "user", "message": {"content": [
                              {"type": "text", "text": 5}, {"type": "text", "text": "see comms-hub tick"}]}}) + "\n"
+                         + _json.dumps({"type": "assistant", "message": {"role": "user", "content": "comms-hub tick"}}) + "\n"
                          + _json.dumps(tick) + "\n")
             self.assertEqual(hub.tick_transcript(env.dir / "projects"), p)
             p.write_text("\n".join(p.read_text().splitlines()[:-1]) + "\n")   # the tick row was what matched
