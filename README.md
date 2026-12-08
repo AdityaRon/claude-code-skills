@@ -78,6 +78,8 @@ Protocol, prerequisites and config: [SKILL.md](skills/comms-hub/SKILL.md).
 Drafts one skill per recurring question in a new job's environment, read-only, and every output opens with where its answer came from.
 Eight archetypes: api-readonly, cluster-probe, job-run, local-repro, logs-fetch, metrics-query, runbook, sql-readonly.
 `skill_lint.py` checks any skill against ten conventions; a finding is fixed, or waived with its reason.
+`forge.py vet DIR` checks someone else's skill folder before you install it: it reads every file and runs nothing.
+Its PASS means only that no rule matched and every file was read; FAIL and WARN name the file, line and rule.
 Protocol and config: [SKILL.md](skills/skill-forge/SKILL.md).
 
 ## Limits and not measured
