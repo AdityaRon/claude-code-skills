@@ -45,6 +45,7 @@ import subprocess
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from contextlib import ExitStack, contextmanager
 
@@ -67,6 +68,37 @@ class AccessAuth(Exception):
 
 class AccessRefused(Exception):
     """The route is not set up, needs --apply, or no prefix answered; the API was not asked."""
+
+
+def origin(url: str) -> tuple:
+    """Scheme, host and port, the default port filled in. A port urlsplit cannot
+    read gets an object of its own, so it matches nothing."""
+    u = urllib.parse.urlsplit(url)
+    try:
+        port = u.port or {"http": 80, "https": 443}.get(u.scheme.lower())
+    except ValueError:
+        port = object()
+    return (u.scheme.lower(), (u.hostname or "").lower(), port)
+
+
+class SameOriginRedirects(urllib.request.HTTPRedirectHandler):
+    """Follows a redirect only to the request's own scheme, host and port.
+    urlopen copied a request's headers, Authorization included, to wherever
+    Location pointed, and an expired SSO session redirects to its login host. A
+    redirect elsewhere is AccessAuth, naming the host and sending it nothing."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if origin(newurl) != origin(req.full_url):
+            fp.close()
+            host = urllib.parse.urlsplit(newurl).hostname or "another host"
+            raise AccessAuth(f"HTTP {code} redirect to {host}, another host: not followed, and nothing was sent "
+                             "there (an expired login redirects to its sign-in page)")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+OPENER = urllib.request.build_opener(SameOriginRedirects)
+# Installed rather than called, so urlopen stays the one seam (each engine's tests stub it).
+urllib.request.install_opener(OPENER)
 
 
 def first(text: str) -> str:

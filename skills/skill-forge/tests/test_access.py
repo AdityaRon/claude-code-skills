@@ -30,6 +30,10 @@ Mutations that must turn this file red:
   no-fallback: access.py: `            except (AccessRefused, OSError) as e:   # refused` => `            except ZeroDivisionError as e:   # refused`
   fallback-on-auth: access.py: `            except (AccessRefused, OSError) as e:   # refused` => `            except (AccessRefused, OSError, AccessAuth) as e:   # refused`
   fallback-without-apply: access.py: `                if not self.apply:` => `                if False:`
+  cross-host-followed: access.py: `        if origin(newurl) != origin(req.full_url):` => `        if False:`
+  same-host-refused: access.py: `        if origin(newurl) != origin(req.full_url):` => `        if True:`
+  port-ignored: access.py: `    return (u.scheme.lower(), (u.hostname or "").lower(), port)` => `    return (u.scheme.lower(), (u.hostname or "").lower())`
+  opener-not-installed: access.py: `urllib.request.install_opener(OPENER)` => `pass`
 """
 from __future__ import annotations
 
@@ -109,9 +113,15 @@ class Api(BaseHTTPRequestHandler):
     """/prom/api/v1/query answers; / is a wrong prefix that answers ROOT (404 text by default)."""
     root = (404, "text/plain", "404 page not found")
     seen: list = []
+    hop = ""   # where /hop/ redirects
 
     def do_GET(self):
         Api.seen.append((self.path, self.headers.get("Authorization")))
+        if self.path.startswith("/hop/"):
+            self.send_response(302)
+            self.send_header("Location", Api.hop)
+            self.end_headers()
+            return
         if self.path.startswith("/prom/api/v1/query"):
             code, ctype, body = 200, "application/json", json.dumps({"status": "success", "data": {"resultType": "vector", "result": []}})
         elif self.path.startswith("/prom/paged"):
@@ -134,6 +144,21 @@ class Api(BaseHTTPRequestHandler):
         pass
 
 
+class Elsewhere(BaseHTTPRequestHandler):
+    """Another origin (its own port): an SSO sign-in page, recording what reached it."""
+    seen: list = []
+
+    def do_GET(self):
+        Elsewhere.seen.append((self.path, self.headers.get("Authorization")))
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.end_headers()
+        self.wfile.write(b"<!doctype html><title>Sign in</title>")
+
+    def log_message(self, *a):
+        pass
+
+
 class Login(Exception):
     pass
 
@@ -147,7 +172,7 @@ class Fixture:
         srv = ThreadingHTTPServer(("127.0.0.1", 0), Api)
         threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
         test.addCleanup(srv.shutdown)
-        Api.seen, Api.root = [], (404, "text/plain", "404 page not found")
+        Api.seen, Api.root, Api.hop = [], (404, "text/plain", "404 page not found"), ""
         (self.tmp / "bin").mkdir()
         stub = self.tmp / "bin" / "kubectl"
         stub.write_text(f"#!{sys.executable}\n" + STUB)
@@ -534,6 +559,32 @@ class PodTest(unittest.TestCase):
             h["r"] = r
             with self.assertRaises(access.AccessAuth):
                 r.get("/x")
+
+
+class RedirectTest(unittest.TestCase):
+    """urlopen copied a request's headers, Authorization included, to wherever a
+    redirect pointed; an expired SSO session redirects to its sign-in host."""
+
+    def test_a_redirect_to_another_origin_is_auth_and_reaches_it_with_nothing(self):
+        fx = Fixture(self)
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), Elsewhere)
+        threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
+        self.addCleanup(srv.shutdown)
+        Elsewhere.seen, Api.hop = [], f"http://127.0.0.1:{srv.server_address[1]}/login"
+        with access.route(ENV, fx.direct, None, [""]) as r:
+            with self.assertRaises(access.AccessAuth) as cm:
+                r.get("/hop/x", headers={"Authorization": "Bearer " + TOKEN})
+        self.assertEqual(Elsewhere.seen, [])
+        self.assertIn("redirect to 127.0.0.1, another host", str(cm.exception))
+        self.assertNotIn(TOKEN, str(cm.exception))
+
+    def test_a_redirect_on_the_same_origin_is_followed_with_its_headers(self):
+        fx = Fixture(self)
+        Api.hop = fx.direct() + "/prom/api/v1/query"
+        with access.route(ENV, fx.direct, None, [""]) as r:
+            status, _, _ = r.get("/hop/x", headers={"Authorization": "Bearer " + TOKEN})
+        self.assertEqual(status, 200)
+        self.assertEqual(Api.seen[-1], ("/prom/api/v1/query", "Bearer " + TOKEN))
 
 
 class CurlConfigTest(unittest.TestCase):
