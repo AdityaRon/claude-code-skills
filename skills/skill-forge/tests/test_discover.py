@@ -9,12 +9,17 @@ must appear in no output.
 Mutations that must turn this file red:
   raw-kubeconfig: discover.py: `["kubectl", "config", "get-contexts", "-o", "name"]` => `["kubectl", "config", "view", "--raw"]`
   secret-env-shown: discover.py: `if SECRET_NAME.search(name):` => `if False:`
-  url-query-kept: discover.py: `return f"{u.scheme}://{host}{u.path}"` => `return value`
-  url-userinfo-kept (may survive): discover.py: `host = u.hostname or ""` => `host = u.netloc`
+  url-query-kept: discover.py: `return f"{m.group(0)}{host}{path}"` => `return value`
+  url-userinfo-kept: discover.py: `host = authority.rpartition("@")[2]` => `host = authority`
+  url-at-after-host: discover.py: `    if "@" in tail:` => `    if False:`
+  url-host-unchecked: discover.py: `    if not URL_HOST.fullmatch(host):` => `    if False:`
+  env-any-name-shown: discover.py: `    if SHOWN_NAME.search(name):` => `    if True:`
+  env-any-value-shown: discover.py: `        if PLAIN_VALUE.fullmatch(value):` => `        if True:`
+  glob-case-sensitive: discover.py: `fnmatch.fnmatchcase(name.lower(), str(g).lower())` => `fnmatch.fnmatchcase(name, str(g))`
   credentials-file-read: discover.py: `os.environ.get("AWS_CONFIG_FILE")` => `os.environ.get("AWS_SHARED_CREDENTIALS_FILE")`
   probes-by-default: discover.py: `if probe_local and label == "postgres":` => `if label == "postgres":`
   prod-without-asking: discover.py: `if is_prod and not yes_prod:` => `if False:`
-  excluded-listed: discover.py: `if any(fnmatch.fnmatch(ctx, g) for g in excluded):` => `if False:`
+  excluded-listed: discover.py: `if matches(ctx, excluded):` => `if False:`
   file-unmasked: discover.py: `path.write_text(masker()(text))` => `path.write_text(text)`
   skills-dropped: discover.py: `kept = old[i + 1:] if i >= 0 else ""` => `kept = ""`
   prod-unflagged: discover.py: `flag = " · PRODUCTION: ask before connecting" if` => `flag = "" if`
@@ -55,6 +60,8 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "bin"))
 import discover  # noqa: E402
 import mask  # noqa: E402
+
+AT = "@"  # joins user:password@host fixtures, which the secret scanners rightly stop as literals
 
 KUBECTL = r"""#!/bin/sh
 echo "kubectl $*" >> "$STUB_LOG"
@@ -187,6 +194,55 @@ class NoSecretTest(unittest.TestCase):
         self.assertIn("env `PGPASSWORD` = set (a secret by its name", inv)
         self.assertIn("env `DD_SITE` = datadoghq.test", inv)
         self.assertIn("env `PROMETHEUS_URL` = http://127.0.0.1:9090/prom", inv)
+
+    def test_a_password_under_a_name_with_no_secret_word_stays_out(self):
+        # MYSQL_PWD is MySQL's own variable. None of these names holds PASS,
+        # SECRET or TOKEN, and each URL hides the password behind a / ? # or ;.
+        with Env() as e:
+            c = e.canary
+            for name, value in (("MYSQL_PWD", c), ("REDIS_PW", c), ("PG_CONNECTION", "host=h pass" + "word=" + c),
+                                ("DB_URL", "jdbc:postgresql://h/db?user=u&pass" + "word=" + c),
+                                ("DB_JDBC_URL", "jdbc:sqlserver://h:1433;databaseName=x;user=u;pass" + "word=" + c),
+                                ("DATABASE_URL", "postgres://u:pa/" + c + AT + "h/db"),
+                                ("MYSQL_URL", "mysql://u:pa?" + c + AT + "h/db"),
+                                ("POSTGRES_URL", "postgres://u:pa#" + c + AT + "h/db"),
+                                ("PGHOST", "db.example.test")):
+                os.environ[name] = value
+            rc, out, err, inv = e.run()
+        self.assertEqual(rc, 0, err)
+        for where, text in (("inventory.md", inv), ("stdout", out), ("stderr", err)):
+            self.assertNotIn(e.canary, text, where)
+        for name in ("MYSQL_PWD", "REDIS_PW", "PG_CONNECTION", "DB_JDBC_URL", "DATABASE_URL", "MYSQL_URL", "POSTGRES_URL"):
+            self.assertIn(f"env `{name}` = set (value not shown", inv)
+        self.assertIn("env `DB_URL` = jdbc:postgresql://h/db", inv)
+        self.assertIn("env `PGHOST` = db.example.test", inv)
+
+    def test_a_url_with_several_hosts_or_a_named_port_does_not_stop_discover(self):
+        # urlsplit's .port raised on both, and the old inventory stayed as if current.
+        with Env() as e:
+            os.environ["MONGO_URL"] = "mongodb://u:" + e.canary + AT + "h1:27017,h2:27017/db"
+            os.environ["DATABASE_URL"] = "postgres://h:port/db"
+            rc, _, err, inv = e.run()
+        self.assertEqual(rc, 0, err)
+        self.assertIn("env `MONGO_URL` = mongodb://h1:27017,h2:27017/db", inv)
+        self.assertIn("env `DATABASE_URL` = postgres://h:port/db", inv)
+        self.assertNotIn(e.canary, inv)
+
+
+class SanitizeUrlTest(unittest.TestCase):
+    def test_only_scheme_host_and_path_come_back(self):
+        s = discover.sanitize_url
+        self.assertEqual(s("https://u:p" + AT + "h.example.test:8443/a/b?k=v#f"), "https://h.example.test:8443/a/b")
+        self.assertEqual(s("ssh://git" + AT + "host:org/repo.git"), "ssh://host:org/repo.git")
+        self.assertEqual(s("jdbc:postgresql://h/db?user=u"), "jdbc:postgresql://h/db")
+        self.assertEqual(s("http://[::1]:8080/"), "http://[::1]:8080/")
+
+    def test_a_value_it_cannot_read_whole_comes_back_as_none(self):
+        s = discover.sanitize_url
+        for value in ("postgres://u:pa/ss" + AT + "h/db", "postgres://u:pa?ss" + AT + "h/db",
+                      "postgres://u:pa#ss" + AT + "h/db", "jdbc:sqlserver://h:1433;user=u", "not a url",
+                      "x postgres://h/db", "https://h/users/" + AT + "me"):
+            self.assertIsNone(s(value), value)
 
 
 class FindingTest(unittest.TestCase):
@@ -393,6 +449,21 @@ class ProbeTest(unittest.TestCase):
             self.assertEqual(rc, 5)
             self.assertIn("--yes-prod", err)
             self.assertNotIn("get cronjobs", e.log.read_text())
+
+    def test_a_production_context_in_capitals_is_refused_too(self):
+        # fnmatch follows the file system's case rule, which is case-sensitive on macOS and Linux.
+        for config, ctx in (('[discover]\nprod_patterns = ["prod-*"]\n', "Prod-us"), ("", "PRODUCTION-eu")):
+            with Env(config) as e:
+                rc, _, err, _ = e.run("--probe-context", ctx)
+                self.assertEqual(rc, 5, ctx)
+                self.assertIn("--yes-prod", err)
+                self.assertNotIn("get cronjobs", e.log.read_text())
+
+    def test_an_exclude_glob_in_capitals_still_leaves_the_context_out(self):
+        with Env('[discover]\nexclude_contexts = ["KIND-*"]\n') as e:
+            _, _, _, inv = e.run()
+        self.assertIn("1 kube context(s) left out by exclude_contexts", inv)
+        self.assertNotIn("kube context `kind-fixture`", inv)
 
     def test_a_production_context_is_listed_with_yes_prod(self):
         with Env('[discover]\nprod_patterns = ["prod-*"]\n') as e:

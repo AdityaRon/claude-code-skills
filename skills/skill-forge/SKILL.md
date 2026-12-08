@@ -25,8 +25,9 @@ included, is in `~/.local/state/skill-forge/`.
    what an expired session looks like), services (MCP and API names),
    observability, data stores, control planes, the skills already here with an
    archetype guess, and repos by origin, each line with the command that found
-   it. Names only. A bastion's databases and apps are listed only when its
-   session is already live.
+   it. Names only, plus an env value when it is a URL (no user, password or
+   query), host, port, site or region. A bastion's databases and apps are listed
+   only when its session is already live.
    `--probe-local` reads local containers. `--probe-context CTX` lists one
    cluster's cronjobs and services; ask the user before `--yes-prod`, and never
    port-forward or connect to production without that yes.
