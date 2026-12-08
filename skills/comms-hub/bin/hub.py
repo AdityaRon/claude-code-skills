@@ -819,19 +819,33 @@ def jira_time(s, what: str) -> dt.datetime:
             return dt.datetime.strptime(s, f)
         except (TypeError, ValueError):
             pass
+    # The v2 ticket MCP gives minutes only (2026-12-07T09:41-0800). Read as the last
+    # instant of its minute, an event after the last poll is never read as before it.
+    try:
+        return dt.datetime.strptime(s, "%Y-%m-%dT%H:%M%z") + dt.timedelta(seconds=59, microseconds=999999)
+    except (TypeError, ValueError):
+        pass
     raise TicketShape(f"{what} {s!r} is not a Jira time")
 
 
-def ticket_pages(pages: list[tuple[str | None, str]]) -> tuple[list, bool, str, list]:
+def no_list(v, key: str) -> bool:
+    """`v` is a Jira list object with no `key` list and a total of 0: the v2 ticket MCP
+    gives an issue with no comments as {"total": 0}. One whose total is above 0, or
+    has none, is not read as empty."""
+    return isinstance(v, dict) and key not in v and type(v.get("total")) is int and v["total"] == 0
+
+
+def ticket_pages(pages: list[tuple[str | None, str]]) -> tuple[list, bool, str, list, list]:
     """Every page's issues, in order; whether the last page ends the result; if the
-    result moved while it was paged, how; and each page's warning, as (file, text). A
+    result moved while it was paged, how; each page's warning, as (file, text); and
+    each page whose issues came back with no changelog, as (file, how many, of). A
     page is (the token it was fetched with, its file). Paged by startAt, each page starts
     where the one before stopped; paged by token, each later page was fetched with the
     token the page before gave. A ticket that leaves a token-paged result mid-read shifts
     the rest up unseen: one page (the query asks for 100) cannot, and the poll mark's day
     of overlap reads it again. An issue on a page with a warning is marked `_warned`:
     the v2 ticket MCP warns there when it cut an issue's comments to the newest."""
-    issues, last, given, keys, moved, style, total, warnings = [], False, None, set(), "", "", None, []
+    issues, last, given, keys, moved, style, total, warnings, bare = [], False, None, set(), "", "", None, [], []
     for i, (token, p) in enumerate(pages):
         if last:
             raise TicketShape(f"{pages[i - 1][1]} says it is the last page, but more pages follow it")
@@ -884,8 +898,11 @@ def ticket_pages(pages: list[tuple[str | None, str]]) -> tuple[list, bool, str, 
             for x in d["issues"]:
                 if isinstance(x, dict):
                     x["_warned"] = True
+        n = sum(1 for x in d["issues"] if isinstance(x, dict) and "changelog" not in x)
+        if n:
+            bare.append((p, n, len(d["issues"])))
         issues += d["issues"]
-    return issues, last, moved, warnings
+    return issues, last, moved, warnings, bare
 
 
 def ticket_view(issue) -> dict:
@@ -907,6 +924,8 @@ def ticket_view(issue) -> dict:
         return acct
     status = f["status"].get("name") if isinstance(f["status"], dict) else None
     c = f["comment"]
+    if no_list(c, "comments"):
+        c = {**c, "comments": []}
     if not isinstance(status, str) or not isinstance(c, dict) or not isinstance(c.get("comments"), list):
         raise TicketShape(f"{key}: status or comment is not the shape Jira returns")
     comments = []
@@ -921,6 +940,8 @@ def ticket_view(issue) -> dict:
     history = None
     if "changelog" in issue:
         ch = issue["changelog"]
+        if no_list(ch, "histories"):
+            ch = {**ch, "histories": []}
         if not isinstance(ch, dict) or not isinstance(ch.get("histories"), list):
             raise TicketShape(f"{key}: a changelog with no histories")
         history = []
@@ -991,6 +1012,22 @@ def ticket_mark(cfg: dict, state: dict) -> str:
     return f"{(polled.astimezone(zone(cfg)) - dt.timedelta(days=1)).date()}" if polled else ""
 
 
+def preflight_record(cfg: dict) -> dict:
+    """Step 0's record, or {} when there is none or it cannot be read (doctor says which)."""
+    try:
+        d = json.loads((state_dir(cfg) / "preflight.json").read_text())
+    except (OSError, ValueError, RecursionError):
+        return {}
+    return d if isinstance(d, dict) else {}
+
+
+def page_written(p: str) -> dt.datetime:
+    try:
+        return dt.datetime.fromtimestamp(Path(p).stat().st_mtime, dt.timezone.utc)
+    except OSError as e:
+        raise TicketShape(f"{p}: {e}")
+
+
 def tickets_cmd(cfg: dict, argv: list[str]) -> int:
     path = state_dir(cfg) / "tickets.json"
     try:
@@ -1005,8 +1042,16 @@ def tickets_cmd(cfg: dict, argv: list[str]) -> int:
         # since later scans read every status changed since the mark.
         print(f"jql: {TICKET_JQL}" + (f' AND updated >= "{mark}"' if mark else " AND statusCategory != Done")
               + " ORDER BY updated ASC")
-        print(f"fields: {TICKET_FIELDS}  expand: changelog  maxResults: 100  view: full, if the tool takes a "
+        # The changelog goes in the tool's expand parameter, or in fields for a tool with
+        # none (the v2 ticket MCP): step 0's probe records which, as tickets_expand.
+        exp = preflight_record(cfg).get("tickets_expand")
+        how = (f"  {exp}: changelog" if isinstance(exp, str) and exp else ",changelog" if exp == "" else
+               ",changelog  expand: changelog")
+        print(f"fields: {TICKET_FIELDS}{how}  maxResults: 100  view: full, if the tool takes a "
               "view (the value step 0 recorded as tickets_view; a compact view carries no account ids)")
+        if not isinstance(exp, str):
+            print("changelog: step 0 recorded no tickets_expand, so this names it both ways: in fields, and in an "
+                  "expand if the tool takes one")
         print("then: Write each page the ticket tool returns, as it returned it, to a file of its own, and run "
               "hub.py tickets FILE [--next TOKEN FILE ...]: every page in order, each after the first fetched by "
               "token preceded by --next and the token sent")
@@ -1031,7 +1076,8 @@ def tickets_cmd(cfg: dict, argv: list[str]) -> int:
         return 2
     again = " ".join(("--next " + t + " " if t else "") + p for t, p in pages)
     try:
-        issues, complete, moved, warnings = ticket_pages(pages)
+        issues, complete, moved, warnings, bare = ticket_pages(pages)
+        written = min(page_written(p) for _, p in pages)
         views = {v["key"]: v for v in map(ticket_view, issues)}
         accounts = {v["assignee"] for v in views.values()}
         if len(accounts) > 1 or (state.get("me") and accounts - {state["me"]}):
@@ -1067,6 +1113,10 @@ def tickets_cmd(cfg: dict, argv: list[str]) -> int:
     for p, w in warnings:
         print(f"WARNING {p}: the ticket tool says: {w}. A comment count on its tickets is a floor where it says "
               "so; report this warning with the scan")
+    for p, n, of in bare:
+        print(f"NOTE {p}: {n} of {of} tickets came back with no changelog, so who changed a status, and who "
+              "assigned you one, are unknown for them; ask for it as hub.py tickets query says, and report this "
+              "note with the scan")
     if commit:
         # Logged before the snapshot: a crash between the two shows a row twice, rather than none.
         for v, ev in needs:
@@ -1080,7 +1130,14 @@ def tickets_cmd(cfg: dict, argv: list[str]) -> int:
             seen[v["key"]] = {"status": v["status"], "comments": v["comment_total"],
                               "last_comment": max([old.get("last_comment", 0)] + [c["id"] for c in v["comments"]]),
                               "updated": v["updated"].isoformat()}
-        polled = min([now()] + [views[k]["updated"] for k in holds])
+        # The mark is when the first page was written, not now: an event between that
+        # read and this commit was on no page, and a later scan reads a ticket it never
+        # recorded only from the mark on, so one assigned in between was never news.
+        # A held ticket is read again: a recorded one (its news read from its snapshot)
+        # once the mark is at its last change, so the query returns it; one never
+        # recorded (its news read by time, after the last mark) at that last mark.
+        held = [views[k]["updated"] if k in seen else parse_time(state["polled"]) for k in holds]
+        polled = min([now(), written] + held)
         write_whole(path, json.dumps({**state, "me": me, "polled": polled.isoformat(), "tickets": seen,
                                       "owners": owners}, indent=1) + "\n")
     if first:

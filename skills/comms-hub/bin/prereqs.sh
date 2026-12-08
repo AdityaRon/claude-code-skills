@@ -96,8 +96,12 @@ else
   TK=$(jq -r '.tickets // empty' "$REC")
   if [[ -n "$TK" ]]; then
     TQ=$(jq -r '.tickets_query // empty' "$REC")
-    if [[ -n "$TQ" ]]; then ok "tickets: $TK, its JQL in $TQ (recorded by the comms session ${AGE}h ago)"
-    else bad "tickets: $TK" "no tickets_query recorded: the ticket step needs a JQL search tool, not a one-issue read; rerun step 0, which probes it"; fi
+    TE=$(jq -r 'if (.tickets_expand | type) == "string" then .tickets_expand else "-" end' "$REC")
+    if [[ -z "$TQ" ]]; then
+      bad "tickets: $TK" "no tickets_query recorded: the ticket step needs a JQL search tool, not a one-issue read; rerun step 0, which probes it"
+    elif [[ "$TE" == - ]]; then
+      bad "tickets: $TK" "no tickets_expand recorded, so the query cannot say where the changelog goes; rerun step 0, which probes it"
+    else ok "tickets: $TK, its JQL in $TQ, the changelog in ${TE:-fields} (recorded by the comms session ${AGE}h ago)"; fi
   fi
   [[ "$AGE" -le 168 ]] || bad "session preflight is ${AGE}h old" "rerun step 0 in the comms session; tools come and go"
   # The trigger the session recorded against the one active_hours make: a
