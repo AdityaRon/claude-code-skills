@@ -2,7 +2,7 @@
 # a drafted one, so it declares no guards; its writes are the install copy.
 name = "skill-forge"
 archetype = "forge"
-engines = ["discover.py", "demand.py", "skill_lint.py", "forge.py"]
+engines = ["discover.py", "demand.py", "skill_lint.py", "forge.py", "vet.py"]
 guards = []
 write_verbs = ['shutil\.copytree\(']
 # discover.py --probe-local reads Postgres roles, so its --self-test checks those queries.

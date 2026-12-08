@@ -13,6 +13,9 @@
   forge.py compare --archetype ARCH EXISTING [...]
                                                  lint both side by side, the guards and subcommands each
                                                  has, and with --run both engines' numbers on one question
+  forge.py vet DIR [--json]                      check someone else's skill folder before installing it:
+                                                 reads every file, runs nothing (vet.py; exit 0 PASS,
+                                                 3 WARN, 5 FAIL, 2 no SKILL.md)
 
 compare reads a skill in either layout (scripts in bin/ or at the root). A
 required guard the existing skill lacks is a finding for that skill; a guard
@@ -55,6 +58,7 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import skill_lint  # noqa: E402
+import vet  # noqa: E402
 from mask import EXIT_OK, EXIT_PARTIAL, EXIT_REFUSED, EXIT_USAGE, emit, header, read_toml, state_dir  # noqa: E402
 
 BIN = Path(__file__).resolve().parent
@@ -537,7 +541,12 @@ def main(argv=None) -> int:
     c.add_argument("--draft-engine")
     c.add_argument("--existing-engine")
     c.add_argument("--timeout", type=int, default=120)
+    vt = sub.add_parser("vet", help="a static check of someone else's skill folder before installing it")
+    vt.add_argument("dir", help="a local folder; vet refuses a URL")
+    vt.add_argument("--json", action="store_true")
     a = p.parse_args(argv)
+    if a.cmd == "vet":
+        return vet.main([a.dir, *(["--json"] if a.json else [])], command=sys.argv if argv is None else ["forge.py", *argv])
     if a.cmd == "compare":
         want = 1 if a.archetype else 2
         if len(a.dirs) != want or not all(x.is_dir() for x in a.dirs):
