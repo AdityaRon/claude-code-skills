@@ -60,12 +60,16 @@ jobs:
 
   python-compile:
     # The oldest interpreter any script runs under is macOS's /usr/bin/python3 (3.9).
+    # The same version in a Linux container: a macOS runner can wait 15 minutes and
+    # be cancelled unacquired, which turned main red three times on 2026-12-08.
     name: python compile
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
+    container: python:3.9-slim
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
       - name: Compile every Python file
+        # No git in the image, so no `git ls-files`: a checkout holds only tracked files.
         run: |
-          /usr/bin/python3 --version
-          git ls-files -z '*.py' | xargs -0 /usr/bin/python3 -m py_compile
+          python3 -c 'import sys; print(sys.version); assert sys.version_info[:2] == (3, 9)'
+          find . -name '*.py' -not -path './.git/*' -print0 | xargs -0 python3 -m py_compile
