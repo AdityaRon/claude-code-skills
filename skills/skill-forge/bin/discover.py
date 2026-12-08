@@ -166,7 +166,6 @@ _HOSTPORT = r"(?:[A-Za-z0-9][A-Za-z0-9.-]*|\[[0-9A-Fa-f:.]+\])(?::\d{1,5})?"
 HOST_LIST = re.compile(rf"{_HOSTPORT}(?:,{_HOSTPORT})*")
 URL_START = re.compile(r"(?:jdbc:)?[a-z][a-z0-9+.-]*://", re.I)
 URL_PATH = re.compile(r"[A-Za-z0-9._~/-]*")   # no %, = or +: an encoded ;password= is not a path
-SHORT_PATH = re.compile(r"(?:/[A-Za-z0-9._~-]{0,20})*")   # an env value's path: a longer segment may be a token
 MARKERS = [
     ("helm charts", ["Chart.yaml"]),
     ("kustomize", ["kustomization.yaml", "kustomization.yml"]),
@@ -253,8 +252,7 @@ def shown_value(name: str, value: str) -> str:
     if SHOWN_NAME.search(name):
         p = url_parts(value) if URL_START.match(value) else None
         if p is not None:
-            start, host, path = p
-            return start + host + (path if SHORT_PATH.fullmatch(path) else "")
+            return "".join(p[:2])   # no path: a token there is a path segment like any other
         if len(value) <= 80 and HOST_LIST.fullmatch(value):
             return value
     return "set (value not shown: only a URL, host, port, site or region is)"
@@ -596,8 +594,11 @@ def by_origin(found_clones: list[Path]) -> list[tuple[str, Path, list[Path]]]:
     for repo in found_clones:
         _, origin, _ = run(["git", "-C", str(repo), "remote", "get-url", "origin"])
         o = origin.strip()
-        o = (sanitize_url(o) or "") if "://" in o else o   # unreadable: grouped by folder, origin not shown
-        groups.setdefault(o or str(repo), (o, []))[1].append(repo)
+        shown = (sanitize_url(o) or "") if "://" in o else o   # unreadable: grouped by folder, origin not shown
+        # Grouped by the origin without its user, never shown: a path sanitize_url drops
+        # (it held % = or +) would put two repos on one host in one group.
+        key = re.sub(r"^([^:/?#]+://)[^/?#]*@", r"\1", o) if shown else str(repo)
+        groups.setdefault(key, (shown, []))[1].append(repo)
     return [(o, next((r for r in members if (r / ".git").is_dir()), members[0]), members) for o, members in groups.values()]
 
 

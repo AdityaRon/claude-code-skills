@@ -15,7 +15,9 @@ Mutations that must turn this file red:
   url-host-unchecked: discover.py: `    if not HOST_LIST.fullmatch(host):` => `    if False:`
   host-any-characters: discover.py: `HOST_LIST = re.compile(rf"{_HOSTPORT}(?:,{_HOSTPORT})*")` => `HOST_LIST = re.compile(r".+")`
   encoded-path-kept: discover.py: `URL_PATH = re.compile(r"[A-Za-z0-9._~/-]*")` => `URL_PATH = re.compile(r".*")`
-  long-path-kept: discover.py: `(path if SHORT_PATH.fullmatch(path) else "")` => `path`
+  env-path-kept: discover.py: `"".join(p[:2])` => `"".join(p)`
+  origin-grouped-shortened: discover.py: `groups.setdefault(key, (shown, []))` => `groups.setdefault(shown or str(repo), (shown, []))`
+  origin-grouped-with-user: discover.py: `key = re.sub(r"^([^:/?#]+://)[^/?#]*@", r"\\1", o) if shown else str(repo)` => `key = o if shown else str(repo)`
   env-any-name-shown: discover.py: `    if SHOWN_NAME.search(name):` => `    if True:`
   env-any-value-shown: discover.py: `        if len(value) <= 80 and HOST_LIST.fullmatch(value):` => `        if True:`
   glob-case-sensitive: discover.py: `fnmatch.fnmatchcase(name.lower(), str(g).lower())` => `fnmatch.fnmatchcase(name, str(g))`
@@ -197,7 +199,7 @@ class NoSecretTest(unittest.TestCase):
         self.assertIn("env `DD_API_KEY` = set (a secret by its name; value not read)", inv)
         self.assertIn("env `PGPASSWORD` = set (a secret by its name", inv)
         self.assertIn("env `DD_SITE` = datadoghq.test", inv)
-        self.assertIn("env `PROMETHEUS_URL` = http://127.0.0.1:9090/prom", inv)
+        self.assertIn("env `PROMETHEUS_URL` = http://127.0.0.1:9090 · found by", inv)   # its /prom path is not shown
 
     def test_a_password_under_a_name_with_no_secret_word_stays_out(self):
         # MYSQL_PWD is MySQL's own variable. None of these names holds PASS,
@@ -214,6 +216,8 @@ class NoSecretTest(unittest.TestCase):
                                 ("REDIS_URL", "redis://:" + c + "/0"), ("DB_HOST", "h:" + c),
                                 # A token as a long path segment, and a ;password= percent-encoded in a short one.
                                 ("PROMETHEUS_REMOTE_URL", "https://h/v1/" + c), ("DB_PCT_URL", "postgres://h/d%3Bpw%3Dk9"),
+                                # A key id is 20 characters: a short segment is a token too.
+                                ("DB_ID_URL", "https://h/api/" + c[:20] + "/x"),
                                 ("PGHOST", "db.example.test")):
                 os.environ[name] = value
             rc, out, err, inv = e.run()
@@ -223,9 +227,11 @@ class NoSecretTest(unittest.TestCase):
         for name in ("MYSQL_PWD", "REDIS_PW", "PG_CONNECTION", "DB_JDBC_URL", "DATABASE_URL", "MYSQL_URL", "POSTGRES_URL",
                      "REDIS_URL", "DB_HOST"):
             self.assertIn(f"env `{name}` = set (value not shown", inv)
-        self.assertIn("env `DB_URL` = jdbc:postgresql://h/db", inv)
+        self.assertIn("env `DB_URL` = jdbc:postgresql://h · found by", inv)
         self.assertIn("env `PROMETHEUS_REMOTE_URL` = https://h · found by", inv)
         self.assertIn("env `DB_PCT_URL` = postgres://h · found by", inv)
+        self.assertIn("env `DB_ID_URL` = https://h · found by", inv)
+        self.assertNotIn(c[:20], inv)
         self.assertIn("env `PGHOST` = db.example.test", inv)
 
     def test_a_url_with_several_hosts_or_a_named_port_does_not_stop_discover(self):
@@ -235,9 +241,25 @@ class NoSecretTest(unittest.TestCase):
             os.environ["DATABASE_URL"] = "postgres://h:port/db"
             rc, _, err, inv = e.run()
         self.assertEqual(rc, 0, err)
-        self.assertIn("env `MONGO_URL` = mongodb://h1:27017,h2:27017/db", inv)
+        self.assertIn("env `MONGO_URL` = mongodb://h1:27017,h2:27017 · found by", inv)
         self.assertIn("env `DATABASE_URL` = set (value not shown", inv)   # a port is a number, or it is not shown
         self.assertNotIn(e.canary, inv)
+
+
+class ByOriginTest(unittest.TestCase):
+    def test_repos_are_grouped_by_the_whole_origin_less_its_user(self):
+        origins = {"a": "https://h.test/o/a%20b.git", "b": "https://h.test/o/c%20d.git",
+                   "c": "https://h.test/o/e.git", "d": "https://u:" + "tk" + AT + "h.test/o/e.git"}
+        with tempfile.TemporaryDirectory() as d:
+            clones = []
+            for name in origins:
+                (Path(d) / name / ".git").mkdir(parents=True)
+                clones.append(Path(d) / name)
+            with mock.patch.object(discover, "run", lambda argv, **kw: (0, origins[Path(argv[2]).name] + "\n", "")):
+                groups = discover.by_origin(clones)
+        shown = sorted((o, len(members)) for o, _, members in groups)
+        # Two repos whose paths are not shown stay two; one origin with and without a user is one.
+        self.assertEqual(shown, [("https://h.test", 1), ("https://h.test", 1), ("https://h.test/o/e.git", 2)])
 
 
 class SanitizeUrlTest(unittest.TestCase):
