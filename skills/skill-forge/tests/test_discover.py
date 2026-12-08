@@ -16,6 +16,7 @@ Mutations that must turn this file red:
   host-any-characters: discover.py: `HOST_LIST = re.compile(rf"{_HOSTPORT}(?:,{_HOSTPORT})*")` => `HOST_LIST = re.compile(r".+")`
   encoded-path-kept: discover.py: `URL_PATH = re.compile(r"[A-Za-z0-9._~/-]*")` => `URL_PATH = re.compile(r".*")`
   env-path-kept: discover.py: `"".join(p[:2])` => `"".join(p)`
+  scp-user-shown: discover.py: `            shown = re.sub(r"^[^@/]*@", "", o)` => `            shown = o`
   origin-grouped-shortened: discover.py: `groups.setdefault(key, (shown, []))` => `groups.setdefault(shown or str(repo), (shown, []))`
   origin-grouped-with-user: discover.py: `key = re.sub(r"^([^:/?#]+://)[^/?#]*@", r"\\1", o) if shown else str(repo)` => `key = o if shown else str(repo)`
   env-any-name-shown: discover.py: `    if SHOWN_NAME.search(name):` => `    if True:`
@@ -249,7 +250,8 @@ class NoSecretTest(unittest.TestCase):
 class ByOriginTest(unittest.TestCase):
     def test_repos_are_grouped_by_the_whole_origin_less_its_user(self):
         origins = {"a": "https://h.test/o/a%20b.git", "b": "https://h.test/o/c%20d.git",
-                   "c": "https://h.test/o/e.git", "d": "https://u:" + "tk" + AT + "h.test/o/e.git"}
+                   "c": "https://h.test/o/e.git", "d": "https://u:" + "tk" + AT + "h.test/o/e.git",
+                   "e": "u:" + "tk" + AT + "h.test:o/f.git", "f": "git" + AT + "h.test:o/g.git"}
         with tempfile.TemporaryDirectory() as d:
             clones = []
             for name in origins:
@@ -259,7 +261,8 @@ class ByOriginTest(unittest.TestCase):
                 groups = discover.by_origin(clones)
         shown = sorted((o, len(members)) for o, _, members in groups)
         # Two repos whose paths are not shown stay two; one origin with and without a user is one.
-        self.assertEqual(shown, [("https://h.test", 1), ("https://h.test", 1), ("https://h.test/o/e.git", 2)])
+        self.assertEqual(shown, [("h.test:o/f.git", 1), ("h.test:o/g.git", 1), ("https://h.test", 1),
+                                 ("https://h.test", 1), ("https://h.test/o/e.git", 2)])
 
 
 class SanitizeUrlTest(unittest.TestCase):

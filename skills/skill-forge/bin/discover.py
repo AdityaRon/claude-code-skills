@@ -242,7 +242,8 @@ def url_parts(value: str) -> tuple[str, str, str] | None:
 
 
 def sanitize_url(value: str) -> str | None:
-    """Scheme, host, port and path (url_parts), or None."""
+    """Scheme, host, port and path (url_parts), or None. For a git origin: checkouts
+    are grouped by the path. An env value shows no path (shown_value)."""
     p = url_parts(value)
     return None if p is None else "".join(p)
 
@@ -594,7 +595,10 @@ def by_origin(found_clones: list[Path]) -> list[tuple[str, Path, list[Path]]]:
     for repo in found_clones:
         _, origin, _ = run(["git", "-C", str(repo), "remote", "get-url", "origin"])
         o = origin.strip()
-        shown = (sanitize_url(o) or "") if "://" in o else o   # unreadable: grouped by folder, origin not shown
+        if "://" in o:
+            shown = sanitize_url(o) or ""   # unreadable: grouped by folder, origin not shown
+        else:   # scp-style user@host:path, or a path: shown without its user
+            shown = re.sub(r"^[^@/]*@", "", o)
         # Grouped by the origin without its user, never shown: a path sanitize_url drops
         # (it held % = or +) would put two repos on one host in one group.
         key = re.sub(r"^([^:/?#]+://)[^/?#]*@", r"\1", o) if shown else str(repo)
