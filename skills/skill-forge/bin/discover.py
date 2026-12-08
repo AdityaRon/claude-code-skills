@@ -166,6 +166,9 @@ _HOSTPORT = r"(?:[A-Za-z0-9][A-Za-z0-9.-]*|\[[0-9A-Fa-f:.]+\])(?::\d{1,5})?"
 HOST_LIST = re.compile(rf"{_HOSTPORT}(?:,{_HOSTPORT})*")
 URL_START = re.compile(r"(?:jdbc:)?[a-z][a-z0-9+.-]*://", re.I)
 URL_PATH = re.compile(r"[A-Za-z0-9._~/-]*")   # no %, = or +: an encoded ;password= is not a path
+# A git origin with no ://, scp-style [user@]host:path. The user runs to the last @
+# before the host, so a password holding an @ is dropped whole.
+SCP_ORIGIN = re.compile(r"(?:.*@)?([A-Za-z0-9][A-Za-z0-9.-]*|\[[0-9A-Fa-f:.]+\]):(.*)", re.S)
 MARKERS = [
     ("helm charts", ["Chart.yaml"]),
     ("kustomize", ["kustomization.yaml", "kustomization.yml"]),
@@ -589,20 +592,29 @@ def clones(roots: list[str]) -> list[Path]:
     return out
 
 
+def origin_parts(o: str) -> tuple[str, str]:
+    """(what the inventory shows, what checkouts are grouped by) for a git origin, never
+    its user; ("", "") for one this cannot read whole. The key is never shown: grouped by
+    what is shown, two repos whose paths are dropped (% = or +) would read as one."""
+    if "://" in o:
+        shown = sanitize_url(o) or ""
+        return shown, (re.sub(r"^([^:/?#]+://)[^/?#]*@", r"\1", o) if shown else "")
+    if o.startswith(("/", "./", "../", "~")):
+        return o, o   # a path on disk
+    m = SCP_ORIGIN.fullmatch(o)
+    if not m:
+        return "", ""
+    host, path = m.groups()
+    return host + (":" + path if URL_PATH.fullmatch(path) else ""), host + ":" + path
+
+
 def by_origin(found_clones: list[Path]) -> list[tuple[str, Path, list[Path]]]:
     """(origin, the checkout to read, every checkout): a clone and its worktrees hold the same files."""
     groups: dict = {}
     for repo in found_clones:
         _, origin, _ = run(["git", "-C", str(repo), "remote", "get-url", "origin"])
-        o = origin.strip()
-        if "://" in o:
-            shown = sanitize_url(o) or ""   # unreadable: grouped by folder, origin not shown
-        else:   # scp-style user@host:path, or a path: shown without its user
-            shown = re.sub(r"^[^@/]*@", "", o)
-        # Grouped by the origin without its user, never shown: a path sanitize_url drops
-        # (it held % = or +) would put two repos on one host in one group.
-        key = re.sub(r"^([^:/?#]+://)[^/?#]*@", r"\1", o) if shown else str(repo)
-        groups.setdefault(key, (shown, []))[1].append(repo)
+        shown, key = origin_parts(origin.strip())
+        groups.setdefault(key or str(repo), (shown, []))[1].append(repo)   # unreadable: by folder
     return [(o, next((r for r in members if (r / ".git").is_dir()), members[0]), members) for o, members in groups.values()]
 
 

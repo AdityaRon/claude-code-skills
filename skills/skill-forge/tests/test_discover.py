@@ -16,9 +16,11 @@ Mutations that must turn this file red:
   host-any-characters: discover.py: `HOST_LIST = re.compile(rf"{_HOSTPORT}(?:,{_HOSTPORT})*")` => `HOST_LIST = re.compile(r".+")`
   encoded-path-kept: discover.py: `URL_PATH = re.compile(r"[A-Za-z0-9._~/-]*")` => `URL_PATH = re.compile(r".*")`
   env-path-kept: discover.py: `"".join(p[:2])` => `"".join(p)`
-  scp-user-shown: discover.py: `            shown = re.sub(r"^[^@/]*@", "", o)` => `            shown = o`
-  origin-grouped-shortened: discover.py: `groups.setdefault(key, (shown, []))` => `groups.setdefault(shown or str(repo), (shown, []))`
-  origin-grouped-with-user: discover.py: `key = re.sub(r"^([^:/?#]+://)[^/?#]*@", r"\\1", o) if shown else str(repo)` => `key = o if shown else str(repo)`
+  scp-first-at: discover.py: `SCP_ORIGIN = re.compile(r"(?:.*@)?` => `SCP_ORIGIN = re.compile(r"(?:[^@]*@)?`
+  scp-path-unchecked: discover.py: `(":" + path if URL_PATH.fullmatch(path) else "")` => `":" + path`
+  scp-key-with-user: discover.py: `else ""), host + ":" + path` => `else ""), o`
+  origin-grouped-shortened: discover.py: `groups.setdefault(key or str(repo), (shown, []))` => `groups.setdefault(shown or str(repo), (shown, []))`
+  origin-grouped-with-user: discover.py: `return shown, (re.sub(r"^([^:/?#]+://)[^/?#]*@", r"\\1", o) if shown else "")` => `return shown, (o if shown else "")`
   env-any-name-shown: discover.py: `    if SHOWN_NAME.search(name):` => `    if True:`
   env-any-value-shown: discover.py: `        if len(value) <= 80 and HOST_LIST.fullmatch(value):` => `        if True:`
   glob-case-sensitive: discover.py: `fnmatch.fnmatchcase(name.lower(), str(g).lower())` => `fnmatch.fnmatchcase(name, str(g))`
@@ -251,7 +253,10 @@ class ByOriginTest(unittest.TestCase):
     def test_repos_are_grouped_by_the_whole_origin_less_its_user(self):
         origins = {"a": "https://h.test/o/a%20b.git", "b": "https://h.test/o/c%20d.git",
                    "c": "https://h.test/o/e.git", "d": "https://u:" + "tk" + AT + "h.test/o/e.git",
-                   "e": "u:" + "tk" + AT + "h.test:o/f.git", "f": "git" + AT + "h.test:o/g.git"}
+                   # scp-style: a password holding an @ or a /, a user, none; an encoded path.
+                   "e": "u:p" + AT + "ss" + AT + "h.test:o/f.git", "f": "git" + AT + "h.test:o/f.git",
+                   "g": "u:p/" + "ss" + AT + "h.test:o/r.git", "h": "h.test:o/r.git",
+                   "i": "h.test:o/x%3D" + "k9.git", "j": "/srv/git/l.git", "k": "tk" + AT + "dir"}
         with tempfile.TemporaryDirectory() as d:
             clones = []
             for name in origins:
@@ -261,8 +266,11 @@ class ByOriginTest(unittest.TestCase):
                 groups = discover.by_origin(clones)
         shown = sorted((o, len(members)) for o, _, members in groups)
         # Two repos whose paths are not shown stay two; one origin with and without a user is one.
-        self.assertEqual(shown, [("h.test:o/f.git", 1), ("h.test:o/g.git", 1), ("https://h.test", 1),
-                                 ("https://h.test", 1), ("https://h.test/o/e.git", 2)])
+        self.assertEqual(shown, [("", 1), ("/srv/git/l.git", 1), ("h.test", 1), ("h.test:o/f.git", 2),
+                                 ("h.test:o/r.git", 2), ("https://h.test", 1), ("https://h.test", 1),
+                                 ("https://h.test/o/e.git", 2)])
+        for leak in ("ss", "tk", "k9"):
+            self.assertFalse([o for o, _ in shown if leak in o], leak)
 
 
 class SanitizeUrlTest(unittest.TestCase):
