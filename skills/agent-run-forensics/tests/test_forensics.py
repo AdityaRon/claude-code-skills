@@ -10,7 +10,9 @@ Mutations that must turn this file red:
   unread-not-named: forensics.py: `        skipped = [str(s) for s in unread if s > m]` => `        skipped = []`
   cp-not-a-write: forensics.py: `        elif prog in ("cp", "install"):` => `        elif False:`
   restore-not-a-write: forensics.py: `        elif prog == "git" and first_arg(rest) == "restore":` => `        elif False:`
-  output-not-escaped: forensics.py: `elif unicodedata.category(ch) in ("Cc", "Cf", "Zl", "Zp"):` => `elif False:`
+  output-not-escaped: forensics.py: `elif unicodedata.category(ch) in ("Cc", "Cf", "Cs", "Zl", "Zp"):` => `elif False:`
+  surrogate-not-escaped: forensics.py: `("Cc", "Cf", "Cs", "Zl", "Zp")` => `("Cc", "Cf", "Zl", "Zp")`
+  unread-edit-shape-not-named: forensics.py: `            if kind in ("no result", SHAPE):` => `            if kind == "no result":`
   backslash-not-doubled: forensics.py: `            out.append("\\\\")` => `            out.append("\\")`
   unconfirmed-not-named: forensics.py: `        unsure = [str(s) for s in unconfirmed if s > m]` => `        unsure = []`
   overflow-raises: forensics.py: `    except (ValueError, OverflowError):` => `    except ValueError:`
@@ -583,6 +585,23 @@ class Edits(Base):
         t = Transcript()
         t.bash("pytest -q")
         t.call("Edit", {"file_path": "/work/proj/z.py", "old_string": "a", "new_string": "b"})
+        rc, d = self.doc(t)
+        self.assertIn("1 edit call after it could not be confirmed (no result, or one it does not read): steps 2",
+                      d["stale"]["note"])
+
+    def test_a_lone_surrogate_is_escaped_not_a_crash(self):
+        t = Transcript()
+        t.write("/work/proj/a\ud800b.py", "x")              # a legal JSON escape, category Cs
+        rc, out, _ = self.report(t)
+        self.assertEqual(rc, forensics.EXIT_OK)
+        self.assertIn("/work/proj/a\\ud800b.py", out)
+        out.encode("utf-8")                                    # printable as it is
+
+    def test_an_edit_result_it_cannot_read_after_the_clean_run_is_named(self):
+        t = Transcript()
+        t.bash("pytest -q")
+        t.edit("/work/proj/z.py", tur={"oldString": "a"})    # no filePath: a shape it does not read
+        t.edit("/work/proj/y.py")                               # a known one, so the transcript is not VOID
         rc, d = self.doc(t)
         self.assertIn("1 edit call after it could not be confirmed (no result, or one it does not read): steps 2",
                       d["stale"]["note"])

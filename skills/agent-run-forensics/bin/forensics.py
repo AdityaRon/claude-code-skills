@@ -394,14 +394,14 @@ def sed_files(rest: list) -> list:
 
 # Transcript text (a file name, a version) is data. Each report line is escaped once,
 # where it is built: a backslash doubled, and each control, format (bidi, zero-width)
-# or line/paragraph separator character (Unicode Cc, Cf, Zl, Zp) written as \\xNN,
+# line/paragraph separator or lone surrogate (Unicode Cc, Cf, Zl, Zp, Cs) written as \\xNN,
 # \\uNNNN or \\UNNNNNNNN, so it can neither start a line of its own nor reorder one.
 def safe(line: str) -> str:
     out = []
     for ch in line:
         if ch == "\\":
             out.append("\\\\")
-        elif unicodedata.category(ch) in ("Cc", "Cf", "Zl", "Zp"):
+        elif unicodedata.category(ch) in ("Cc", "Cf", "Cs", "Zl", "Zp"):
             o = ord(ch)
             out.append(f"\\x{o:02x}" if o < 0x100 else f"\\u{o:04x}" if o < 0x10000 else f"\\U{o:08x}")
         else:
@@ -804,7 +804,7 @@ def provenance(s: Session, command: list, partial: str | None) -> dict:
 
 
 def header_lines(pv: dict) -> list:
-    # Fields escaped first, so the header's own line breaks are the only ones.
+    # The header's fields escaped before it is joined, so its own line breaks are the only ones.
     lines = header(safe(pv["target"]), pv["window"], safe(pv["command"]), pv["rows"],
                    safe(pv["partial"]) if pv["partial"] else None).split("\n")
     tail = []
@@ -979,8 +979,8 @@ def do_list(a, command: list) -> int:
     window = Window(since, now, bounds="file written in [start, end]")
     target = f"transcripts in {root}" + (f" with a record whose cwd is {a.cwd}" if a.cwd else "")
     if not root.is_dir():
-        emit(header(target, window, command, rows="ABSENT"))
-        emit(f"ABSENT: no transcripts folder at {root}")
+        emit(header(safe(target), window, safe(shlex.join(command)), rows="ABSENT"))
+        emit(safe(f"ABSENT: no transcripts folder at {root}"))
         return EXIT_ABSENT
     needles = {f'"cwd":{sep}{json.dumps(c, ensure_ascii=False)}'.encode() for c in cwd_forms(a.cwd) for sep in ("", " ")} if a.cwd else set()
     rows, unreadable = [], 0
@@ -1000,7 +1000,7 @@ def do_list(a, command: list) -> int:
         rows.append((last or datetime.fromtimestamp(mtime, timezone.utc), p.stem, first, last, len(lines),
                      "live" if now.timestamp() - mtime < LIVE_S else "-", p.parent.name))
     rows.sort(key=lambda r: r[0], reverse=True)
-    emit(header(target, window, command, rows=f"{len(rows)} sessions",
+    emit(header(safe(target), window, safe(shlex.join(command)), rows=f"{len(rows)} sessions",
                 partial=f"{unreadable} files unreadable" if unreadable else None))
     emit("session  first  last  records  live  project")
     for _, sid, first, last, n, live, project in rows:
