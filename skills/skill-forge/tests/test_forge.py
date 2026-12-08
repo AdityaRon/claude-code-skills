@@ -46,6 +46,7 @@ Mutations that must turn this file red:
   units-dropped: forge.py: `(?:[a-zA-Z%]{1,3})?(?![\\w.])")` => `(?![\\w.])")`
   precision-ignored: forge.py: `n = min(sig_digits(va), sig_digits(vb))` => `n = 6`
   failed-runs-compared: forge.py: `if rc_d in NOT_AN_ANSWER or rc_e in NOT_AN_ANSWER:` => `if False:`
+  no-numbers-same: forge.py: `    if not n_d and not n_e:` => `    if False:`
 """
 from __future__ import annotations
 
@@ -511,6 +512,16 @@ class CompareTest(unittest.TestCase):
             rc, out, err = self.compare(tmp, "--run", "instant x", "--run-existing", "top x --k 1")
         self.assertEqual(rc, mask.EXIT_PARTIAL, out + err)
         self.assertIn("DIFFERENT: exit 0 | 0; only the draft: 3.25; only the existing: -", out)
+
+    def test_run_with_no_number_on_either_side_is_not_a_match(self):
+        # Two bodies with no number in them were SAME, exit 0, whatever their words said.
+        with Tmp() as tmp, FakeProm() as url, mock.patch(f"{__name__}.SERIES", []), \
+                mock.patch.dict(os.environ, {"DEMO_METRICS_PROM_URL": url, "HAND_PROM_URL": url}):
+            rc, out, err = self.compare(tmp, "--run", "instant x", "--run-existing", "query x")
+        self.assertIn("0 numbers in the body", out)
+        self.assertNotIn("SAME", out)
+        self.assertEqual(rc, mask.EXIT_PARTIAL, out + err)
+        self.assertIn("NOT COMPARED: exit 0 | 0; neither body holds a number", out)
 
     def test_run_refuses_apply(self):
         with Tmp() as tmp:

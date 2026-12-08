@@ -50,7 +50,8 @@ included, is in `~/.local/state/skill-forge/`.
    only passed against fakes is not done. When a skill already answers the
    question, `PY F/forge.py compare DIR EXISTING --run 'ARGS'` lints both side
    by side, lists the guards and subcommands each has, and runs both engines on
-   the same question: the same numbers are the real pass. A required guard the
+   the same question: the same numbers are the real pass (with no number on
+   either side it says NOT COMPARED; read both answers). A required guard the
    existing skill lacks is that skill's finding; one only it has is the
    template's. `compare --archetype ARCH EXISTING` back-tests a template
    against an existing skill without keeping the draft.
