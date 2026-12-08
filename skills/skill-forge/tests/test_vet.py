@@ -333,11 +333,14 @@ class FormTest(unittest.TestCase):
             with self.subTest(finding=row["finding"], line=row["line"][:70]), Folder() as root:
                 form_file(root, row["kind"], row["line"])
                 self.assertNotEqual(vet_cli(root)[0], 0)
-        # Finding 17: an absolute target that starts with the folder's own path, through a link inside.
+        # Finding 17: an absolute target that starts with the folder's own path, through a link inside:
+        # read as text, ROOT/a/b/up2/../outside is ROOT/a/b/outside; up2 is ROOT, so it is ROOT's sibling.
+        # (The review's ../../.. form points above the folder's parent, so the links-followed mutant's walk
+        # of it never ends; this one stops.)
         with Folder() as root:
             (root / "a" / "b").mkdir(parents=True)
             os.symlink(os.path.join("..", ".."), root / "a" / "b" / "up2")
-            os.symlink(os.path.join(str(root), "a", "b", "up2", "..", "..", ".."), root / "x")
+            os.symlink(os.path.join(str(root), "a", "b", "up2", "..", "outside"), root / "x")
             rep = vet.scan(root)
             rc = vet_cli(root)[0]
         self.assertEqual((found(rep), rc), ({("symlink-out", "x")}, 5), detail(rep))
