@@ -49,7 +49,7 @@ Mutations that must turn this file red:
   repo-skills-unlisted: discover.py: `for d in repo_dirs for sub in ("skills", ".claude/skills")]` => `for d in [] for sub in ()]`
   archetype-declared-ignored: discover.py: `    if declared:` => `    if False:`
   archetype-unguessed: discover.py: `return f"{arch}?" if hits else "none"` => `return "none"`
-  checkouts-ungrouped: discover.py: `groups.setdefault(o or str(repo), (o, []))` => `groups.setdefault(str(repo), (o, []))`
+  checkouts-ungrouped: discover.py: `groups.setdefault(key or str(repo), (shown, []))` => `groups.setdefault(str(repo), (shown, []))`
 """
 from __future__ import annotations
 
