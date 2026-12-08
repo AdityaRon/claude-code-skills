@@ -532,11 +532,15 @@ def tick_transcript(root: Path, prompt: str = "comms-hub tick", days: int = 2) -
                     continue
                 try:
                     d = json.loads(line)
-                except ValueError:
+                except (ValueError, RecursionError):   # a row too deep to parse skips itself
                     continue
-                c = (d.get("message") or {}).get("content")
+                if not isinstance(d, dict):
+                    continue
+                m = d.get("message")
+                c = m.get("content") if isinstance(m, dict) else None
                 if isinstance(c, list):
-                    c = " ".join(b.get("text", "") for b in c if isinstance(b, dict) and b.get("type") == "text")
+                    c = " ".join(b["text"] for b in c
+                                 if isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str))
                 if d.get("type") == "user" and isinstance(c, str) and c.strip().startswith(prompt):
                     return p
     return None
