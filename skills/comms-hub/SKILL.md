@@ -67,8 +67,8 @@ Nothing here depends on which server it is: step 0 records the tool names.
    counts as a look; `seen` (`s`) takes every dot off. Its foot gives an
    expired trigger; a tick since the last scan that Claude Code answered
    with an API error in the model's place (an expired login), with its text,
-   also raised once as a notification and taken back once a read shows
-   none; the next tick with how late ticks
+   also raised once as a notification (again after a panel reload while
+   it still fails) and taken back once a read shows none; the next tick with how late ticks
    have started lately; and the last scan with the ticks due since that did
    not run. A `+k more`
    button opens its section alone, and `fewer` in its place closes it; a

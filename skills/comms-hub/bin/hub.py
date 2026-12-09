@@ -561,8 +561,9 @@ def tick_prompt_row(d, prompt: str) -> bool:
 
 # How much of a session transcript's end is searched for its newest tick prompt.
 # A turn writes request and attachment rows between its prompt and its reply: on
-# one machine (12-09) 497 of 1,445 typed prompts had over 63 KiB before their
-# first reply row, and the most was 1.2 MB. Only the prompt row and after parse.
+# one machine (12-09) 497 of 1,445 string-content user rows (scheduled fires
+# too) had over 63 KiB before the next reply row, the most 1.2 MB. Only the
+# prompt row and what follows it parse.
 TAIL_BYTES = 8 * 1024 * 1024
 
 
