@@ -16,7 +16,7 @@
                                                  has, and with --run both engines' numbers on one question
   forge.py vet DIR [--json]                      check someone else's skill folder before installing it:
                                                  reads every file, runs nothing (vet.py; exit 0 NO MATCH,
-                                                 3 WARN, 5 FAIL, 2 no SKILL.md)
+                                                 3 WARN, 5 FAIL, 2 no SKILL.md, 1 a usage error or an error)
 
 compare reads a skill in either layout (scripts in bin/ or at the root). A
 required guard the existing skill lacks is a finding for that skill; a guard

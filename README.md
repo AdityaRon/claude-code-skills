@@ -79,7 +79,7 @@ Drafts one skill per recurring question in a new job's environment, read-only, a
 Eight archetypes: api-readonly, cluster-probe, job-run, local-repro, logs-fetch, metrics-query, runbook, sql-readonly.
 `skill_lint.py` checks any skill against ten conventions; a finding is fixed, or waived with its reason.
 `forge.py vet DIR` checks someone else's skill folder before you install it: it reads every file and runs nothing.
-Its NO MATCH (exit 0) means only that no rule matched and every file was read whole; FAIL and WARN name the file, line and rule.
+Its NO MATCH (exit 0) means only that no rule matched and every file was read whole; FAIL and WARN name the file, line and rule, and a WARN for a file not scanned names the file and why.
 Protocol and config: [SKILL.md](skills/skill-forge/SKILL.md).
 
 ## Limits and not measured

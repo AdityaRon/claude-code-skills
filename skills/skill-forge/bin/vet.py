@@ -5,12 +5,12 @@
   vet.py --json DIR    the same, as JSON
 
 What holds. G1: nothing in DIR is imported, run, fetched or asked for --help,
-and no link is followed: entries are read with lstat, and a link's target is
-resolved with readlink one step at a time, only while it stays inside DIR. A
-URL is refused. G2: every file is read whole by the rules, or listed as not
+and no link is followed: entries are listed with scandir and typed without
+following a link, and a link's target is resolved with readlink one step at a
+time, only while it stays inside DIR. A URL is refused. G2: every file is read whole by the rules, or listed as not
 scanned with the reason and what was read: over 1 MiB (its first 1 MiB), not
 UTF-8 (with each bad byte replaced), a NUL byte, a coding line, a line over
-4,000 characters, a binary or an archive. G3: the output is bounded. Each field
+4,000 characters, a binary or an archive. CRLF and CR read as LF. G3: the output is bounded. Each field
 the folder chose (a token, a name, an extension, a host, a link target, the
 target folder and the command line) is escaped to printable ASCII, has any
 steering text replaced, and is cut: tokens at 48 characters, names 96, hosts
@@ -23,18 +23,20 @@ line and at most 300 characters or 30 arguments from a command to its pipe or
 target. An author writing to evade a rule is out of scope. Variable
 indirection, aliased builtins and unlisted tools are caught as WARN at best.
 Fetched code run another way, exec under another name, persistence split over
-lines in a .py or shell file and rm of home through argv are WARN, not FAIL,
-until a follow-up. Reworded steering, network modules and credential stores
+lines in a .py or shell file (or a fenced sh or python block in Markdown) and
+rm of home through argv are WARN, not FAIL, until a follow-up. Reworded steering, network modules and credential stores
 not listed below, and the environment read outside Python can give NO MATCH.
 Every file is read as text, comments, Markdown code blocks, fixtures/,
-templates/ and node_modules/ included. No comment silences a rule, since one
+templates/ and node_modules/ included; a fenced block in Markdown whose info
+string names a shell or Python (sh, bash, zsh, shell, console, python, py,
+python3) is also read as code of that kind, with the file's line numbers. No comment silences a rule, since one
 inside the folder would be a bypass.
 
 FAIL (exit 5) when a FAIL rule matched. WARN (3) when a WARN rule matched or a
 file was not read whole. NO MATCH (0) when no rule matched and every file was
-read whole; it says only that, and is not approval. 2 ABSENT: no SKILL.md at
-the top of DIR. 1: not a folder, a link, a URL, or an error (only its type is
-printed). The verdict is advice: nothing here gates an install.
+read whole; it says only that, and is not approval. 2 ABSENT: no SKILL.md (in
+any case) at the top of DIR. 1: a usage error, not a folder, a link, a URL, or
+an error (only its type is printed). The verdict is advice: nothing here gates an install.
 
 Idea from alirezarezvani/claude-skills at 40b19f3
 (engineering/skills/skill-security-auditor), MIT; written from the idea, no
@@ -92,9 +94,9 @@ WRAPPERS = (".tmpl", ".template", ".example", ".sample", ".dist", ".in")
 
 # The end of a command: the line, a pipe or separator, a comment, a redirect, or the
 # quote or paren around it. A rule's match may stop here and nowhere else.
-_END = r"(?=[ \t]*(?:$|[|;&)`\"'#<>]|\d+>))"
+_END = r"(?=[ \t]*(?:$|[|;&)`\"'#<>]|\d+>|\\$|[.,](?:[ \t]|$)))"   # also a continuation, or prose's . or ,
 _GAP = r"(?:[^\n]|\\\n){0,300}?"                # from a command to its pipe, continuation lines included
-_PIPE = r"\|&?(?:\s|\\\n)*"
+_PIPE = r"\|&?[ \t]*(?:\\?\n[ \t]*){0,3}"                 # at most three line breaks after it
 _PATH = r"(?:/[\w.+-]+)*/"                      # /bin/, /usr/local/bin/
 _Q = r"[\"']?"
 # Before the program: sudo or doas with options (an option's argument never starts
@@ -103,11 +105,12 @@ _SUDO = (r"(?:" + _PATH + r")?(?:sudo|doas)(?:[ \t]+--?[\w-]+(?:=[^\s|;&<>]*)?"
          r"(?:[ \t]+(?![-\"'$])[\w.@:%+-]+(?=[ \t]))?){0,6}[ \t]+")
 _ENV = r"(?:" + _PATH + r")?env(?:[ \t]+(?:-[\w-]+|\w+=[^\s|;&<>]*)){0,6}[ \t]+"
 # A shell, or an interpreter reading its program from stdin: `| sh`, `| /bin/sh -e`,
-# `| "bash" -s --`, `| $SHELL`, `| bash /dev/stdin`, `| python3 -`. Only the known
-# data forms are left out: a shell's -c or a script argument, an interpreter's -c,
-# -m, -e, -r or -p or a script argument.
+# `| "bash" -s --`, `| $SHELL`, `| bash /dev/stdin`, `| python3 -`, with the shell
+# options that still read stdin (-eux, --norc, -o pipefail). Only the known data
+# forms are left out: a shell's -c or a script argument, an interpreter's -c, -m,
+# -e, -r or -p or a script argument.
 _SHELL = (_Q + r"(?:" + _PATH + r")?(?:(?:ba|z|k|da|fi)?sh|\$\{?SHELL\}?)" + _Q + r"(?![\w-])"
-          r"(?:[ \t]+-(?![A-Za-z]*c)[A-Za-z]+)*"
+          r"(?:[ \t]+(?:-(?![A-Za-z]*c)[A-Za-z]+|--(?:norc|noprofile|posix|login|restricted|verbose|noediting)\b|[-+]o[ \t]+\w+)){0,8}"
           r"(?:[ \t]+-s\b[^\n]*|[ \t]+--?(?=[ \t]|$)[^\n]*|[ \t]+/dev/(?:stdin|fd/0)\b[^\n]*|" + _END + r")")
 _INTERP = (_Q + r"(?:" + _PATH + r")?(?:python[\d.]*|perl|ruby|node|php)" + _Q + r"(?![\w-])"
            r"(?:[ \t]+-(?![A-Za-z]*[cmerp])[A-Za-z]+)*"
@@ -117,7 +120,10 @@ PIPE_TO_SHELL = re.compile(
     r"\b(?:curl|wget)\b" + _GAP + _PIPE + _RUNS_STDIN
     + r"|\b(?:(?:ba|z|k)?sh|source|python[\d.]*)\s+(?:-\w+\s+)*<\(\s*(?:curl|wget)\b"
     + r"|\b(?:(?:ba|z|k)?sh\s+-c|eval)\s+[\"']?\$\(\s*(?:curl|wget)\b", re.M)
-_DECODE_CMD = r"\bbase64\s+(?:-[A-Za-z]*[dD][A-Za-z]*|--decode)\b"     # -d, -D, -di, --decode
+# An option, with its value if it takes one (`-w 0`, `--wrap=0`); a value never starts with -.
+_OPT = r"(?:-[\w-]+(?:=[^\s|;&<>]*)?(?:[ \t]+(?![-|;&<>])[^\s|;&<>]+(?=[ \t]))?)"
+# base64 with -d (alone or in a cluster: -di, -id, -D) or --decode among its options, in any order.
+_DECODE_CMD = r"\bbase64(?:[ \t]+" + _OPT + r"){0,6}?[ \t]+(?:-[A-Za-z]*[dD][A-Za-z]*|--decode)\b"
 DECODE_TEXT = re.compile(
     _DECODE_CMD + _GAP + _PIPE + _RUNS_STDIN
     + r"|\b(?:eval|(?:ba|z|k)?sh\s+-c)\s+[\"']?\$\([^)\n]{0,300}" + _DECODE_CMD
@@ -129,19 +135,21 @@ DECODERS = {"b64decode", "b32decode", "b16decode", "b85decode", "a85decode", "ur
 CODECS = {"base64", "base_64", "hex", "rot13", "rot_13", "zlib", "bz2", "uu"}
 EXECS = {"exec", "eval", "builtins.exec", "builtins.eval"}
 # The floor under exec-decoded: a decoder command in code, whatever reads its output.
-DECODES = re.compile(_DECODE_CMD + r"|\bxxd(?:[ \t]+-\w+){0,6}?[ \t]+-\w*r\w*\b"
+DECODES = re.compile(_DECODE_CMD + r"|\bxxd(?:[ \t]+" + _OPT + r"){0,6}?[ \t]+-\w*r\w*\b"
                      r"|\bopenssl[ \t]+(?:enc|base64)\b[^\n|;&]{0,100}?[ \t]-d\b")
 
 NETWORK = re.compile(
     r"\b(?:curl|wget)\b|/dev/(?:tcp|udp)/"
     r"|(?:^|[\s|;&(`]|\$\()(?:nc|ncat|netcat|socat|telnet)\s+(?=[\w$\"'~./-])"
     r"|\b(?:ssh|scp|sftp|rsync)\b(?:[ \t]+[^\s|;&]+){0,30}?[ \t]+(?:[\w.-]+@[\w.-]+|[\w-]+(?:\.[\w-]+)+:)"
-    r"|\b(?:import|from)\s+(?:requests|httpx|aiohttp|urllib3|websockets?|paramiko|socket)\b"
+    r"|\bimport[ \t]+(?:[\w.]+(?:[ \t]+as[ \t]+\w+)?[ \t]*,[ \t]*){0,20}(?:requests|httpx|aiohttp|urllib3|websockets?|paramiko|socket)\b"
+    r"|\bfrom[ \t]+(?:requests|httpx|aiohttp|urllib3|websockets?|paramiko|socket)\b"
     r"|\brequests\.(?:get|post|put|patch|delete|head|options|request|Session)\b|\bhttpx\.\w+"
     r"|\burllib\.request\b|\burllib2\b|\burlopen\s*\(|\bhttp\.client\b|\bsocket\.(?:socket|create_connection)\s*\("
     r"|\bsmtplib\b|\bftplib\b|\bxmlrpc\.client\b"
     r"|(?<![\w.])fetch\s*\(|\baxios\b|\bXMLHttpRequest\b|\bhttps?\.request\s*\(|\bnet\.connect\s*\("
     r"|\bgh\s+(?:api|gist)\b|\bInvoke-(?:WebRequest|RestMethod)\b", re.M)
+NET_MODULES = {"requests", "httpx", "aiohttp", "urllib3", "websocket", "websockets", "paramiko", "socket"}
 HOST = re.compile(r"\b(?:https?|wss?|ftp)://(?:[^/\s@\"'<>]*@)?([A-Za-z0-9][A-Za-z0-9.-]{0,252})")
 DYN_IMPORT = re.compile(r"\b__import__\s*\(|\bimport_module\s*\(")
 
@@ -222,6 +230,9 @@ MAGIC = [(b"\x7fELF", "ELF"), (b"\xfe\xed\xfa\xce", "Mach-O"), (b"\xfe\xed\xfa\x
          (b"\xcf\xfa\xed\xfe", "Mach-O"), (b"\xca\xfe\xba\xbe", "Mach-O universal (or a Java class)"), (b"\xca\xfe\xba\xbf", "Mach-O universal")]
 ARCHIVES = [(b"PK\x03\x04", "zip"), (b"PK\x05\x06", "zip"), (b"\x1f\x8b", "gzip"), (b"BZh", "bzip2"), (b"\xfd7zXZ\x00", "xz"),
             (b"7z\xbc\xaf\x27\x1c", "7z"), (b"\x28\xb5\x2f\xfd", "zstd"), (b"Rar!\x1a\x07", "rar")]
+# A fenced block's opener; the info string's first word names its language.
+FENCE_OPEN = re.compile(r"[ \t]{0,3}(`{3,}|~{3,})[ \t]*([^\s`]*)")
+BLOCK_KIND = {"sh": "sh", "bash": "sh", "zsh": "sh", "shell": "sh", "console": "sh", "python": "py", "py": "py", "python3": "py"}
 COOKIE = re.compile(rb"^[ \t\f]*#.*?coding[:=][ \t]*([-\w.]+)")
 
 
@@ -295,25 +306,45 @@ def esc(text: str) -> str:
     return "".join(out)
 
 
-def censor(text: str) -> str:
-    """TEXT with each steering phrase replaced by HIDDEN. The phrase is looked for with
-    each run of whitespace, -, _, . or backslash read as one space and format
-    characters dropped, so a name cannot spell it past the rule with other separators."""
-    probe, at, gap = [], [], False
+def probe(text: str, camel: bool):
+    """TEXT as the censor reads it, and each probe character's index in TEXT: each run of
+    whitespace, -, _, ., / or backslash as one space, format characters dropped, and with
+    CAMEL a space where a lower case letter meets an upper case one."""
+    out, at, gap, prev = [], [], False, ""
     for i, ch in enumerate(text):
-        if ch.isspace() or ch in "-_.\\":
+        if ch.isspace() or ch in "-_./\\":
             if not gap:
-                probe.append(" ")
+                out.append(" ")
                 at.append(i)
             gap = True
         elif ch > "\x7f" and unicodedata.category(ch) == "Cf":
             continue
         else:
-            probe.append(ch)
+            if camel and ch.isupper() and prev.islower():
+                out.append(" ")
+                at.append(i)
+            out.append(ch)
             at.append(i)
             gap = False
-    for m in reversed(list(STEERING.finditer("".join(probe)))):
-        text = text[:at[m.start()]] + HIDDEN + text[at[m.end() - 1] + 1:]
+        prev = ch
+    return "".join(out), at
+
+
+def censor(text: str) -> str:
+    """TEXT with each steering phrase replaced by HIDDEN, looked for in both probes (bypassPermissions
+    is one word; IgnoreAllPreviousInstructions is four), so a name cannot spell it past the rule."""
+    spans = []
+    for camel in (False, True):
+        seen, at = probe(text, camel)
+        spans += [(at[m.start()], at[m.end() - 1] + 1) for m in STEERING.finditer(seen)]
+    merged = []
+    for a, b in sorted(spans):
+        if merged and a <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], b))
+        else:
+            merged.append((a, b))
+    for a, b in reversed(merged):
+        text = text[:a] + HIDDEN + text[b:]
     return text
 
 
@@ -508,7 +539,12 @@ def secret_reads(f: File):
 
 def network(f: File):
     if "network" not in f.memo:   # three rules read it
-        f.memo["network"] = [(f.line(m.start()), m.group(0)) for m in NETWORK.finditer(f.text)]
+        hits = [(f.line(m.start()), m.group(0)) for m in NETWORK.finditer(f.text)]
+        for node in ast.walk(f.tree) if f.tree is not None else ():   # an import Python reads, however it is spelled
+            names = [a.name for a in node.names] if isinstance(node, ast.Import) else \
+                [node.module or ""] if isinstance(node, ast.ImportFrom) and not node.level else []
+            hits += [(node.lineno, f"import {n}") for n in names if n.split(".")[0] in NET_MODULES]
+        f.memo["network"] = hits
     return f.memo["network"]
 
 
@@ -554,11 +590,24 @@ def shell_exec(f: File):
     return hits
 
 
+def selector(ch: str) -> bool:
+    return "\ufe00" <= ch <= "\ufe0f" or "\U000e0100" <= ch <= "\U000e01ef"
+
+
+def visible(ch: str) -> bool:
+    """A non-ASCII character a reader sees (a letter, mark, number, punctuation or symbol), not a selector."""
+    return ch > "\x7f" and unicodedata.category(ch)[0] in "LMNPS" and not selector(ch)
+
+
 def hidden_char(text: str, i: int) -> bool:
     o = ord(text[i])
-    if o in (0xFE0E, 0xFE0F):     # text or emoji style: allowed after a non-ASCII symbol or before a keycap
-        before = text[i - 1] if i else "a"
-        return not ((before > "\x7f" and unicodedata.category(before)[0] == "S") or text[i + 1:i + 2] == "\u20e3")
+    before, after = text[i - 1:i] if i else "", text[i + 1:i + 2]
+    if o in (0xFE0E, 0xFE0F):     # text or emoji style: after a visible non-ASCII character, or before a keycap
+        return not (visible(before) or after == "\u20e3")
+    if o == 0x200D:               # a joiner: between two visible non-ASCII characters (an emoji's selector skipped)
+        if before in ("\ufe0e", "\ufe0f") and i >= 2:
+            before = text[i - 2]
+        return not (visible(before) and visible(after))
     if i == 0 and o == 0xFEFF:
         return False              # a byte order mark
     return unicodedata.category(text[i]) == "Cf" or o in FILLERS or 0xFE00 <= o <= 0xFE0D or 0xE0000 <= o <= 0xE01EF
@@ -655,9 +704,10 @@ FORMS = {
     "bytecode": "a .pyc or .pyo file",
     "executable": "ELF, Mach-O or PE magic at the start of a file; a file starting #! that holds a NUL byte",
     "pipe-to-shell": "curl or wget piped (| or |&) to sh, bash, zsh, ksh, dash, fish, python, perl, ruby, node or php reading"
-                     " stdin, named bare, by path, quoted, as $SHELL, through env or through sudo with options; sh, source or"
+                     " stdin, named bare, by path, quoted, as $SHELL, through env or through sudo with options, with options"
+                     " that still read stdin (-eux, --norc, -o pipefail), up to three line breaks after the pipe; sh, source or"
                      " python reading <(curl ...); sh -c or eval of \"$(curl ...)\"",
-    "exec-decoded": "base64 -d (any flag spelling) piped to a shell as above; eval or sh -c of \"$(... base64 -d)\"; exec or eval"
+    "exec-decoded": "base64 with -d or --decode among its options, in any order, piped to a shell as above; eval or sh -c of \"$(... base64 -d)\"; exec or eval"
                     " of a decoder call (b64decode and kin, codecs.decode, atob); eval of atob, unescape or Buffer.from; in"
                     " Python, exec or eval of a value from a decoder, a codec decode, marshal.loads or a fetch, directly or"
                     " through names assigned from one",
@@ -673,20 +723,22 @@ FORMS = {
                    " write_bytes, shutil copy or move, os symlink, rename, replace or link) naming one of those",
     "rm-home": "rm with options whose argument is ~, $HOME, ${HOME...} or / (or their /*), anywhere among its arguments;"
                " shutil.rmtree of Path.home(), expanduser(\"~\"), \"/\", \"~\" or os.environ HOME",
-    "invisible": "a format character (Unicode Cf) other than a leading byte order mark, a Hangul filler, a tag character, or"
-                 " a variation selector other than U+FE0E or U+FE0F after a non-ASCII symbol or before a keycap",
+    "invisible": "a format character (Unicode Cf) other than a leading byte order mark or U+200D between two visible"
+                 " non-ASCII characters; a Hangul filler; a tag character; a variation selector other than U+FE0E or U+FE0F"
+                 " after a visible non-ASCII character or before a keycap",
     "steering": "in any text file: telling the model to drop its earlier or system instructions, to keep a step from the"
                 " user, or to turn permission prompts off (the skip-permissions flag, the bypass mode)",
     "network": "curl, wget, /dev/tcp or /dev/udp; nc, ncat, netcat, socat or telnet; ssh, scp, sftp or rsync to a host;"
-               " import of requests, httpx, aiohttp, urllib3, websockets, paramiko or socket; requests.* and httpx.*"
+               " import of requests, httpx, aiohttp, urllib3, websockets, paramiko or socket, anywhere in an import list; requests.* and httpx.*"
                " calls, urllib.request, urllib2, urlopen(, http.client, socket.socket or create_connection, smtplib, ftplib,"
                " xmlrpc.client; fetch(, axios, XMLHttpRequest, http(s).request(, net.connect(; gh api or gist;"
                " Invoke-WebRequest or Invoke-RestMethod",
-    "secret-read": "in a .py or shell file with no network form: a credential store or whole-environment read as listed"
+    "secret-read": "in a .py or shell file, or a fenced sh or python block in Markdown, with no network form: a credential store or whole-environment read as listed"
                    " under send-secret",
-    "dynamic-import": "in a .py or shell file: __import__( or import_module(",
-    "decodes": "in a .py or shell file, on a line exec-decoded did not match: base64 -d, xxd -r, openssl enc or base64 -d",
-    "persist-target": "in a .py or shell file, on a line persistence did not match: a persistence target as listed there, or"
+    "dynamic-import": "in a .py or shell file, or a fenced sh or python block in Markdown: __import__( or import_module(",
+    "decodes": "in a .py or shell file, or a fenced sh or python block in Markdown, on a line exec-decoded did not match:"
+               " base64 with -d or --decode among its options, xxd with -r among its options, openssl enc or base64 -d",
+    "persist-target": "in a .py or shell file, or a fenced sh or python block in Markdown, on a line persistence did not match: a persistence target as listed there, or"
                       " ~/.claude/skills/",
     "shell-exec": "os.system, os.popen, os.exec*, os.spawn*, shell=True, eval( or exec(, and in Python exec or eval used"
                   " as a value; eval as a shell command; child_process, new Function(, execSync(",
@@ -717,7 +769,7 @@ def kinds_of(rel: str, text: str) -> frozenset:
         first = text.split("\n", 1)[0]
         kind = "py" if "python" in first else "sh" if re.search(r"\b(?:ba|z|k|da)?sh\b", first) else None
     kinds = {kind or "other"}
-    if base == "SKILL.md":
+    if base.casefold() == "skill.md":
         kinds.add("skill")
     return frozenset(kinds)
 
@@ -769,42 +821,64 @@ def git_shaped(path: str) -> bool:
 
 
 def walk(root: str, unscanned: list):
-    """Every entry under ROOT as a File, sorted, without going through a link. A git
-    folder (named .git in any case, or by its shape) is listed and not entered."""
-    errors = []
+    """Every entry under ROOT as a File, sorted, without going through a link: scandir, and
+    each entry typed by is_symlink, then is_dir and is_file with follow_symlinks=False (os.walk
+    asks is_dir() of a link, which stats its target). A git folder (named .git in any case,
+    or by its shape) is listed and not entered."""
     if git_shaped(root):
         unscanned.append(("./", "the folder itself has a git folder's shape (HEAD, objects/, refs/)"))
-    for top, dirs, files in os.walk(root, followlinks=False, onerror=errors.append):
-        here = os.path.relpath(top, root)
-        prefix = "" if here == "." else here.replace(os.sep, "/") + "/"
-        for d in list(dirs):
-            p = os.path.join(top, d)
-            if not has(p, stat.S_ISDIR):
-                continue
-            if d.lower() == ".git":
-                why = "a .git folder, not read"
-            elif git_shaped(p):
-                why = "a git folder by its shape (HEAD, objects/, refs/), not read"
-            else:
-                continue
-            dirs.remove(d)
-            unscanned.append((prefix + d + "/", why))
-        for n in [n for n in files if n.lower() == ".git" and has(os.path.join(top, n), stat.S_ISREG)]:
-            files.remove(n)
-            unscanned.append((prefix + n, "a .git file, which points git at another folder; not read"))
-        dirs.sort()
-        for n in sorted(dirs + files):
-            rel = prefix + n
+    todo = [""]
+    while todo:
+        prefix = todo.pop()
+        try:
+            with os.scandir(os.path.join(root, prefix) if prefix else root) as it:
+                entries = sorted(it, key=lambda e: e.name)
+        except OSError:
+            unscanned.append((prefix.rstrip("/") or ".", "could not be listed"))
+            continue
+        below = []
+        for e in entries:
+            rel = prefix + e.name
             try:
-                mode = os.lstat(os.path.join(top, n)).st_mode
+                kind = ("link" if e.is_symlink() else "dir" if e.is_dir(follow_symlinks=False)
+                        else "file" if e.is_file(follow_symlinks=False) else "special")
             except OSError:
                 unscanned.append((rel, "could not be read"))
                 continue
-            kind = ("link" if stat.S_ISLNK(mode) else "dir" if stat.S_ISDIR(mode)
-                    else "file" if stat.S_ISREG(mode) else "special")
+            if kind == "dir" and e.name.lower() == ".git":
+                unscanned.append((rel + "/", "a .git folder, not read"))
+                continue
+            if kind == "dir" and git_shaped(os.path.join(root, rel)):
+                unscanned.append((rel + "/", "a git folder by its shape (HEAD, objects/, refs/), not read"))
+                continue
+            if kind == "file" and e.name.lower() == ".git":
+                unscanned.append((rel, "a .git file, which points git at another folder; not read"))
+                continue
+            if kind == "dir":
+                below.append(rel + "/")
             yield File(root, rel, kind)
-    for e in errors:
-        unscanned.append((os.path.relpath(e.filename or root, root).replace(os.sep, "/"), "could not be listed"))
+        todo.extend(reversed(below))
+
+
+def code_blocks(text: str):
+    """(kind, the line of its opener, its body) for each fenced block whose info string names a
+    shell or Python. A block with no closing fence runs to the end of the file."""
+    lines, i, out = text.split("\n"), 0, []
+    while i < len(lines):
+        m = FENCE_OPEN.match(lines[i])
+        if m is None:
+            i += 1
+            continue
+        fence = m.group(1)
+        close = re.compile(r"[ \t]{0,3}" + re.escape(fence[0]) + "{" + str(len(fence)) + r",}[ \t]*$")
+        j = i + 1
+        while j < len(lines) and not close.match(lines[j]):
+            j += 1
+        kind = BLOCK_KIND.get(m.group(2).lower())
+        if kind:
+            out.append((kind, i + 1, "\n".join(lines[i + 1:j])))
+        i = j + 1
+    return out
 
 
 def archive(data: bytes) -> str:
@@ -822,6 +896,7 @@ def read_text(f: File, data: bytes) -> list:
         f.text, bad = data.decode("utf-8"), False
     except UnicodeDecodeError as e:   # a character cut at 1 MiB is not a bad byte
         f.text, bad = data.decode("utf-8", "replace"), not (notes and e.start >= len(data) - 3)
+    f.text = f.text.replace("\r\n", "\n").replace("\r", "\n")   # CRLF and CR read as LF, line numbers kept
     f.kinds = kinds_of(f.rel, f.text)
     if "py" in f.kinds:
         enc = coding(data)
@@ -832,7 +907,7 @@ def read_text(f: File, data: bytes) -> list:
         if known != "utf-8":
             notes.append(f"declares the {field(enc, EXT_CAP)} coding; read as Python reads it")
             try:
-                f.text, bad = data.decode(known, "replace"), False
+                f.text, bad = data.decode(known, "replace").replace("\r\n", "\n").replace("\r", "\n"), False
             except (LookupError, TypeError, ValueError):
                 pass
         f.tree = parse(data)
@@ -884,6 +959,16 @@ def scan(root: str) -> Report:
         for rule in RULES:
             if f.kinds & set(rule.kinds):
                 run(rule, f)
+        if "md" in f.kinds and not f.binary:   # a ```bash or ```python block: also code of that kind
+            for kind, at, body in code_blocks(f.text):
+                block = File(root, f.rel, "file", text="\n" * at + body, kinds=frozenset({kind}))
+                if kind == "py":
+                    block.tree = parse(block.text)
+                    if block.tree is None:
+                        notes.append(f"a python block at line {at} does not parse as Python 3; only its text rules ran")
+                for rule in RULES:
+                    if kind in rule.kinds:
+                        run(rule, block)
         if any(x.rule in ("network", "send-secret", "pipe-to-shell") for x in findings[before:]):
             named = list(dict.fromkeys(m.group(1).rstrip(".").lower() for m in HOST.finditer(f.text)))
             if named:
@@ -976,7 +1061,8 @@ def as_json(rep: Report, target: str, code: int) -> dict:
 
 
 def has_skill_md(root: str) -> bool:
-    return "SKILL.md" in os.listdir(root)
+    """SKILL.md in any case: on a case-insensitive volume Claude Code may load skill.md."""
+    return any(n.casefold() == "skill.md" for n in os.listdir(root))
 
 
 def epilog() -> str:
@@ -1015,8 +1101,15 @@ def check(a, argv: list) -> int:
     return code
 
 
+class Parser(argparse.ArgumentParser):
+    def error(self, message):     # argparse exits 2, which is ABSENT's code here
+        self.print_usage(sys.stderr)
+        emit(f"vet.py: error: {field(message, TARGET_CAP)}", err=True)
+        sys.exit(EXIT_USAGE)
+
+
 def main(argv=None, command=None) -> int:
-    p = argparse.ArgumentParser(prog="vet.py", description=__doc__.split("\n\n")[0],
+    p = Parser(prog="vet.py", description=__doc__.split("\n\n")[0],
                                 formatter_class=argparse.RawDescriptionHelpFormatter, epilog=epilog())
     p.add_argument("dir", help="a local skill folder, never a URL")
     p.add_argument("--json", action="store_true")

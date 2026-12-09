@@ -6,8 +6,9 @@
   skill_lint.py --json SKILL_DIR ...        the same, as JSON
   skill_lint.py --no-exec SKILL_DIR         for someone else's folder: start no process (no SQL
                                             --self-test, so C2 is SKIP; no git, so C10 looks for
-                                            ~/.claude scripts on this machine) and read through no
-                                            link (a linked file or folder is listed, not read)
+                                            ~/.claude scripts on this machine), read through no
+                                            link and only regular files (anything else is listed,
+                                            not read), and refuse a SKILL_DIR that is a link
   skill_lint.py --budget N SKILL_DIR        SKILL.md line budget (default: line_budget in the
                                             skill-forge config, else 150)
 
@@ -50,6 +51,7 @@ import json
 import os
 import posixpath
 import re
+import stat
 import subprocess
 import sys
 import warnings
@@ -58,7 +60,7 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from heredocs import SHELL_CMD, Heredocs  # noqa: E402
-from mask import EXIT_ABSENT, config_path, emit, header, read_toml  # noqa: E402
+from mask import EXIT_ABSENT, EXIT_USAGE, config_path, emit, header, read_toml  # noqa: E402
 
 # Copied into a skill by forge.py draft, each with the test copied beside it (None: no test).
 VENDORED = {"mask.py": "test_mask.py", "sqlguard.py": "test_sqlguard.py", "access.py": "test_access.py", "python.sh": None}
@@ -146,6 +148,7 @@ class Skill:
     tomls: dict = field(default_factory=dict)         # top-level *.toml text
     unread: list = field(default_factory=list)        # code files under the folder the lint did not read
     links: list = field(default_factory=list)         # with --no-exec, links under the folder it did not read through
+    not_regular: list = field(default_factory=list)   # with --no-exec, files it did not open: a fifo, socket or device
 
     @property
     def name(self) -> str:
@@ -190,8 +193,10 @@ def is_test(name: str) -> bool:
 
 def load(root: Path, no_exec: bool = False) -> Skill:
     """The skill at ROOT. With NO_EXEC (someone else's folder) no link under ROOT is read
-    through: a linked file, or a file in a linked folder, goes in `links` and is not read."""
-    links = []
+    through: a linked file, or a file in a linked folder, goes in `links` and is not read;
+    and only a regular file is opened (a fifo would block the read), anything else goes in
+    `not_regular`."""
+    links, special = [], []
 
     def linked(p: Path) -> bool:
         if not no_exec:
@@ -202,25 +207,40 @@ def load(root: Path, no_exec: bool = False) -> Skill:
             links.append(hit.relative_to(root).as_posix())
         return hit is not None
 
+    def readable(p: Path) -> bool:
+        if linked(p):
+            return False
+        if not no_exec:
+            return True
+        try:
+            mode = os.lstat(p).st_mode
+        except OSError:           # not there: nothing to read
+            return False
+        if stat.S_ISREG(mode):
+            return True
+        if not stat.S_ISDIR(mode):
+            special.append(p.relative_to(root).as_posix())
+        return False
+
     def toml(p: Path) -> dict:
-        return {} if linked(p) else read_toml(p)
+        return read_toml(p) if readable(p) else {}
 
     md_path = root / "SKILL.md"
-    md = md_path.read_text() if not linked(md_path) and md_path.is_file() else None
+    md = md_path.read_text() if readable(md_path) and md_path.is_file() else None
     sk = Skill(root, md, frontmatter(md or ""), toml(root / "forge.toml"), toml(root / "lint-waivers.toml"))
     for d in (root, root / "bin", root / "tests"):
         if d != root and linked(d):
             continue
         for p in sorted(d.glob("*.py")) + sorted(d.glob("*.sh")):
             rel = p.relative_to(root).as_posix()
-            if p.name == "__init__.py" or linked(p):
+            if p.name == "__init__.py" or not readable(p):
                 continue
             if d == root / "tests" or is_test(p.name):
                 (sk.shell_tests if is_shell(p.name) else sk.tests)[rel] = p.read_text()
             else:
                 sk.scripts[rel] = p.read_text()
     for p in sorted(root.glob("*.toml")):
-        if not linked(p):
+        if readable(p):
             sk.tomls[p.name] = p.read_text()
     read = {*sk.scripts, *sk.tests, *sk.shell_tests}
     # NOT_READ folders are pruned before the walk goes in: a skill that is its own
@@ -232,7 +252,7 @@ def load(root: Path, no_exec: bool = False) -> Skill:
             if rel.suffix in (".py", ".sh") and rel.as_posix() not in read and f != "__init__.py":
                 sk.unread.append(rel.as_posix())
     sk.unread.sort()
-    sk.links = sorted(set(links))
+    sk.links, sk.not_regular = sorted(set(links)), sorted(set(special))
     return sk
 
 
@@ -749,6 +769,8 @@ def lint(root: Path, budget: int | None = None, no_exec: bool = False) -> dict:
 
 def report(root: Path, budget: int | None = None, no_exec: bool = False) -> dict:
     """The checks plus the skill's verdict (PASS, WARN or FAIL), its N/A count and a note for WARN."""
+    if no_exec and Path(root).is_symlink():
+        raise ValueError(f"{root} is a link; with no_exec, lint the folder it points to by its own path")
     sk = load(Path(root).resolve(), no_exec)
     results = run_checks(sk, argparse.Namespace(budget=budget, no_exec=no_exec))
     statuses = {k: r.status for k, r in results.items()}
@@ -763,7 +785,7 @@ def report(root: Path, budget: int | None = None, no_exec: bool = False) -> dict
             note += f"; SKILL.md names {', '.join(outside[:5])} outside the folder, which the lint does not judge"
         if sk.unread:
             note += f"; not read: {', '.join(sk.unread[:5])}"
-    return {"verdict": verdict, "na": na, "note": note, "links": sk.links, "checks": results}
+    return {"verdict": verdict, "na": na, "note": note, "links": sk.links, "not_regular": sk.not_regular, "checks": results}
 
 
 def run_checks(sk: Skill, opts) -> dict:
@@ -787,6 +809,27 @@ def run_checks(sk: Skill, opts) -> dict:
     return results
 
 
+def printable(text: str) -> str:
+    """TEXT in printable ASCII, as vet.py's esc() writes it: a folder's names reach lint's output,
+    and an ESC byte or a newline in one must not drive the terminal or forge a line."""
+    out = []
+    for ch in str(text):
+        o = ord(ch)
+        if ch == "\\":
+            out.append("\\\\")
+        elif 0x20 <= o < 0x7F:
+            out.append(ch)
+        elif ch in "\n\t\r":
+            out.append({"\n": "\\n", "\t": "\\t", "\r": "\\r"}[ch])
+        elif o < 0x100:
+            out.append(f"\\x{o:02x}")
+        elif o < 0x10000:
+            out.append(f"\\u{o:04x}")
+        else:
+            out.append(f"\\U{o:08x}")
+    return "".join(out)
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__.split("\n\n", 1)[1])
     p.add_argument("skills", nargs="+", type=Path)
@@ -795,9 +838,13 @@ def main(argv=None) -> int:
     p.add_argument("--budget", type=int)
     a = p.parse_args(argv)
     out = {}
+    if a.no_exec and (linked := [r for r in a.skills if r.is_symlink()]):
+        for root in linked:
+            emit(f"skill_lint: {printable(root)} is a link; with --no-exec, lint the folder it points to by its own path", err=True)
+        return EXIT_USAGE
     for root in a.skills:
         if not root.is_dir():
-            emit(f"skill_lint: {root} is not a directory, skipped", err=True)
+            emit(f"skill_lint: {printable(root)} is not a directory, skipped", err=True)
             continue
         r = report(root, a.budget, a.no_exec)
         out[str(root)] = {**r, "checks": {k: vars(v) for k, v in r["checks"].items()}}
@@ -808,19 +855,21 @@ def main(argv=None) -> int:
     if a.json:
         emit(json.dumps(out, indent=2))
         return 1 if failed else 0
-    emit(header(target=", ".join(out) or "none", window="n/a: reads files as they are now", rows=len(out),
+    emit(header(target=", ".join(printable(k) for k in out) or "none", window="n/a: reads files as they are now", rows=len(out),
                 partial="--no-exec skipped C2" if a.no_exec else None))
     for root, r in out.items():
         res = r["checks"]
         nfail = sum(c["status"] == "FAIL" for c in res.values())
         nwaive = sum(c["status"] == "WAIVED" for c in res.values())
-        emit(f"\n{root}: {r['verdict']} ({nfail} FAIL, {nwaive} WAIVED, {r['na']} N/A)")
+        emit(f"\n{printable(root)}: {r['verdict']} ({nfail} FAIL, {nwaive} WAIVED, {r['na']} N/A)")
         if r["note"]:
-            emit(f"  WARN {r['note']}")
+            emit(f"  WARN {printable(r['note'])}")
         if r["links"]:
-            emit(f"  not read (a link): {', '.join(r['links'])}")
+            emit(f"  not read (a link): {printable(', '.join(r['links']))}")
+        if r["not_regular"]:
+            emit(f"  not read (not a regular file): {printable(', '.join(r['not_regular']))}")
         for cid, c in res.items():
-            emit(f"  {cid:<4} {c['status']:<7} {c['detail']}")
+            emit(f"  {cid:<4} {c['status']:<7} {printable(c['detail'])}")
     return 1 if failed else 0
 
 
