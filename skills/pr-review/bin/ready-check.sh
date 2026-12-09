@@ -37,13 +37,15 @@ echo "head: $HEAD"
 # change adds or edits a test file, or the top-level README.md or CHANGELOG.md.
 # GitHub's compare lists 300 files a page, so 300 or more may be cut short: not exempt.
 # A test is exempt by basename, and not under a templates or fixtures directory.
-# A removed or renamed file is not exempt; nor is a helper such as tests/lib.sh.
+# A removed or renamed file is not exempt; nor is a helper such as tests/lib.sh,
+# nor a name with a control character (jq's $ matches before a final newline).
 DELTA_JQ='.status == "ahead" and (.files | type) == "array" and (.files | length) >= 1 and (.files | length) < 300
   and all(.files[]; (.status == "added" or .status == "modified") and (.filename as $f
     | ($f | split("/")) as $p | ($p | last) as $b
-    | ($f == "README.md" or $f == "CHANGELOG.md")
-      or (($p[:-1] | any(. == "templates" or . == "fixtures") | not)
-          and ($b | test("^test_.*\\.py$|_test\\.py$|\\.test\\.sh$|_test\\.go$|\\.test\\.(js|ts|tsx)$")))))'
+    | ($f | explode | all(. >= 32))
+      and (($f == "README.md" or $f == "CHANGELOG.md")
+        or (($p[:-1] | any(. == "templates" or . == "fixtures") | not)
+            and ($b | test("^test_.*\\.py$|_test\\.py$|\\.test\\.sh$|_test\\.go$|\\.test\\.(js|ts|tsx)$"))))))'
 EXEMPT=0
 if [[ -n "$SHA" && "$HEAD" != "$SHA"* ]]; then
   if ! CMP=$(gh api "repos/{owner}/{repo}/compare/$SHA...$HEAD" 2>&1); then
@@ -125,7 +127,7 @@ if [[ "$AFTER" != "$HEAD" ]]; then
 fi
 echo "checks: $N read, $SCOPE; $(printf '%s\n' "$BAD" | grep -c . | tr -d ' ') not green, $MISSING required not reported"
 if [[ $RC -eq 0 && $EXEMPT -eq 1 ]]; then
-  echo "READY (reviewed at ${SHA:0:7}; later commits change only tests or docs)"
+  echo "READY (reviewed at ${SHA:0:7}; later commits change only tests or docs: give each changed test's mutation run in the handoff)"
 elif [[ $RC -eq 0 && -n "$SHA" ]]; then
   echo "READY"
 elif [[ $RC -eq 0 ]]; then

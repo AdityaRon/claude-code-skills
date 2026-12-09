@@ -24,6 +24,9 @@ Mutations (run.py --mutate applies each and expects this file to fail):
   delta-any-py-ok: ready-check.sh: `"^test_.*\\.py$|` => `"\\.py$|`
   delta-docs-anywhere: ready-check.sh: `($f == "README.md" or $f == "CHANGELOG.md")` => `($f | test("(README|CHANGELOG)\\.md$"))`
   delta-compare-failure-ignored: ready-check.sh: `echo "ready-check: gh api compare $SHA...$HEAD failed: $CMP"; exit 2` => `CMP='{}'`
+  delta-control-char-ok: ready-check.sh: `($f | explode | all(. >= 32))` => `true`
+  delta-js-ts-dropped: ready-check.sh: `\\.test\\.(js|ts|tsx)$` => `\\.test\\.(tsx)$`
+  delta-mutation-run-unasked: ready-check.sh: `: give each changed test's mutation run in the handoff)` => `)`
 """
 from __future__ import annotations
 
@@ -181,11 +184,12 @@ class ReadyCheck(unittest.TestCase):
         reviewed = "b" * 40
         rc, out = self.run_it("--reviewed-sha", reviewed, compare=delta(
             "skills/x/tests/test_a.py", ("tests/b_test.py", "added"), "pkg/c_test.go", "d.test.sh",
-            "web/e.test.tsx", "README.md", "CHANGELOG.md"))
+            "web/e.test.tsx", "web/f.test.js", "web/g.test.ts", "README.md", "CHANGELOG.md"))
         self.assertEqual(rc, 0, out)
-        self.assertIn("delta bbbbbbb..aaaaaaa: 7 files, tests or docs only", out)
+        self.assertIn("delta bbbbbbb..aaaaaaa: 9 files, tests or docs only", out)
         self.assertTrue(out.rstrip().endswith(
-            "READY (reviewed at bbbbbbb; later commits change only tests or docs)"), out)
+            "READY (reviewed at bbbbbbb; later commits change only tests or docs: "
+            "give each changed test's mutation run in the handoff)"), out)
         self.assertIn("compare/" + reviewed + "..." + HEAD, self.log.read_text())
 
     def test_a_delta_with_any_other_change_keeps_the_review(self):
@@ -202,6 +206,7 @@ class ReadyCheck(unittest.TestCase):
             "300 files": delta(*[f"tests/test_{i}.py" for i in range(300)]),
             "template test": delta("skills/x/templates/test_a.py"),
             "fixture test": delta("tests/fixtures/b_test.py"),
+            "newline name": delta("src/x_test.py\n"), "jsx": delta("web/a.test.jsx"),
         }
         for name, cmp in cases.items():
             rc, out = self.run_it("--reviewed-sha", reviewed, compare=cmp)
@@ -248,9 +253,10 @@ class ReadyCheck(unittest.TestCase):
         self.assertEqual(rc, 2, out)
 
     def test_the_repo_is_passed_through(self):
-        rc, out = self.run_it("--repo", "acme/app")
+        rc, out = self.run_it("--repo", "acme/app", "--reviewed-sha", "b" * 40, compare=delta("tests/test_a.py"))
         self.assertEqual(rc, 0, out)
         calls = self.log.read_text().splitlines()
+        self.assertTrue(any("compare/" in c for c in calls), calls)
         self.assertTrue(calls and all(c.endswith("GH_REPO=acme/app") for c in calls), calls)
 
     def test_usage(self):
