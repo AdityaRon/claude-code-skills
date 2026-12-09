@@ -5,11 +5,11 @@
 # change only test files or the top-level README/CHANGELOG.
 # --mark runs `gh pr ready` on READY, on a draft only, and back to draft if the
 # head moved as it marked. With no --reviewed-sha it marks only a diff of added
-# test lines, the top-level README/CHANGELOG or docs/ Markdown (no instruction
-# file), or a --skip-kind comments|generated|pin claim, logged. --before-ci lets
-# a draft's unreported checks wait until after the mark.
-# Exit 0 ready (and marked, with --mark); 1 not ready, or no checks reported yet;
-# 2 a usage or gh error.
+# test lines and the top-level README/CHANGELOG, or a --skip-kind
+# docs|comments|generated|pin claim, logged. --before-ci lets a draft's
+# unreported checks wait until after the mark.
+# Exit 0 ready (with --mark, marked or already ready); 1 not ready, or no checks
+# reported yet; 2 a usage or gh error, or a mark gh could not take back.
 set -u
 
 usage() { sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; }
@@ -36,8 +36,8 @@ if [[ -n "$SHA" ]] && ! [[ "$SHA" =~ $SHORT_SHA ]]; then
   echo "ready-check: --reviewed-sha wants a hex sha of 7 or more characters, not '$SHA'"; exit 2
 fi
 case "$KIND" in
-  ''|comments|generated|pin) ;;
-  *) echo "ready-check: --skip-kind is comments, generated or pin, not '$KIND'"; exit 2 ;;
+  ''|docs|comments|generated|pin) ;;
+  *) echo "ready-check: --skip-kind is docs, comments, generated or pin, not '$KIND'"; exit 2 ;;
 esac
 if [[ $MARK -eq 0 && ( -n "$KIND" || $BEFORE_CI -eq 1 ) ]]; then
   echo "ready-check: --skip-kind and --before-ci go with --mark"; exit 2
@@ -64,24 +64,19 @@ fi
 # A removed or renamed file is not exempt; nor is a helper such as tests/lib.sh,
 # nor a name with a control character (jq's $ matches before a final newline).
 # With $whole (a PR's diff from its base, for --mark with no review), a branch the
-# base moved past is read too; Markdown under docs/ counts as docs unless it is an
-# instruction file or sits in a hidden or prompt directory; a test file takes no
-# line out (a deleted case is not a test added).
+# base moved past is read too, and a test file takes no line out.
 DELTA_JQ='(.status == "ahead" or ($whole and .status == "diverged")) and (.files | type) == "array" and (.files | length) >= 1 and (.files | length) < 300
   and all(.files[]; (.status == "added" or .status == "modified") and (.filename as $f
     | ($f | split("/")) as $p | ($p | last) as $b
     | ($f | explode | all(. >= 32))
       and (($f == "README.md" or $f == "CHANGELOG.md")
-        or ($whole and $p[0] == "docs" and ($b | test("\\.md$"))
-            and (["skill.md", "claude.md", "agents.md", "gemini.md"] | any(. == ($b | ascii_downcase)) | not)
-            and ($p[:-1] | any(startswith(".") or . == "prompts" or . == "rules" or . == "skills" or . == "agents" or . == "commands") | not))
         or (($p[:-1] | any(. == "templates" or . == "fixtures") | not)
             and ($b | test("^test_.*\\.py$|_test\\.py$|\\.test\\.sh$|_test\\.go$|\\.test\\.(js|ts|tsx)$"))
             and (($whole | not) or .deletions == 0)))))'
 EXEMPT=0
-# --mark with no review: the PR's whole diff, from its base, must be what the
-# skill lets skip one (tests, the top-level README/CHANGELOG, Markdown under
-# docs/, no instruction file), or carry a --skip-kind claim. A prompt is code.
+# --mark with no review: the PR's whole diff, from its base, is added test lines
+# and the top-level README/CHANGELOG, or it carries a --skip-kind claim. Docs
+# are a claim: a filename cannot tell a doc from a page a skill acts on.
 BASIS=""
 if [[ $MARK -eq 1 && -n "$SHA" ]]; then
   BASIS="reviewed:${SHA:0:12}"
@@ -96,9 +91,9 @@ elif [[ $MARK -eq 1 ]]; then
     echo "ready-check: could not read the compare of $BASE...$HEAD: $V"; exit 2
   fi
   if [[ "$V" == yes\ * ]]; then
-    BASIS="skip:tests-docs"; echo "diff from $BASE: ${V#yes } files, tests or docs only (no review)"
+    BASIS="skip:tests-docs"; echo "diff from $BASE: ${V#yes } files, tests or top-level docs only (no review)"
   else
-    echo "NOT READY: --mark with no --reviewed-sha, and the diff from $BASE is not tests or docs only: delegate a review, then pass --reviewed-sha"
+    echo "NOT READY: --mark with no --reviewed-sha, and the diff from $BASE is not added tests or top-level docs only: delegate a review, then pass --reviewed-sha"
     RC=1
   fi
 fi
@@ -146,10 +141,10 @@ if ! WANT=$(required_names); then
 fi
 # No checks reported: NOT READY, unless --before-ci marks a draft whose CI runs
 # only once it is ready. A draft is said, with the flag that would mark it.
-NOCHECKS=0
+NOCHECKS=0 LATE=0
 no_checks() {
   if [[ $BEFORE_CI -eq 1 && "$DRAFT" == true ]]; then
-    echo "no checks reported on this draft: --before-ci marks it, and CI runs from the mark"; NOCHECKS=1; return
+    echo "no checks reported on this draft: --before-ci marks it, and CI runs from the mark"; NOCHECKS=1 LATE=1; return
   fi
   echo "NOT READY: no checks reported on this head: CI has not started, or runs none"
   [[ "$DRAFT" == true ]] && echo "(a draft: if its CI runs only once it is ready, --mark --before-ci marks it)"
@@ -170,7 +165,7 @@ if ! LIST=$(checks --required); then
     *) echo "ready-check: gh pr checks $PR --required failed: $LIST"; exit 2 ;;
   esac
 fi
-N=0 BAD="" MISSING=0 LATE=$NOCHECKS
+N=0 BAD="" MISSING=0
 if [[ $NOCHECKS -eq 0 ]]; then
   N=$(printf '%s' "$LIST" | jq 'length')
   [[ "$N" -eq 0 ]] && no_checks
@@ -225,7 +220,7 @@ elif [[ $RC -eq 0 && $MARK -eq 1 ]]; then
   if [[ "$NOW" != "$HEAD" ]]; then
     echo "NOT READY: the head moved to $NOW as it was marked"
     if OUT=$(gh pr ready "$PR" --undo 2>&1); then echo "back to draft: run it again"
-    else echo "and gh could not put it back to draft ($OUT): run gh pr ready $PR --undo"; fi
+    else echo "and gh could not put it back to draft ($OUT): run gh pr ready $PR --undo"; exit 2; fi
     exit 1
   fi
   LATE_NOTE=""
