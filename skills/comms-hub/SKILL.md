@@ -65,8 +65,11 @@ Nothing here depends on which server it is: step 0 records the tool names.
    GraphQL query per 25, no model) so an approval or merge leaves NEEDS YOU
    then; it writes prs-checked.json alone. `/comms` opens it again and
    counts as a look; `seen` (`s`) takes every dot off. Its foot gives an
-   expired trigger, the next tick with how late ticks have started lately,
-   and the last scan with the ticks due since that did not run. A `+k more`
+   expired trigger; a tick since the last scan that Claude Code answered
+   with an API error in the model's place (an expired login), with its text,
+   also raised once as a notification; the next tick with how late ticks
+   have started lately; and the last scan with the ticks due since that did
+   not run. A `+k more`
    button opens its section alone, and `fewer` in its place closes it; a
    look closes it too. Expanded view (`e` with the pane focused, or the
    `expand` button) shows every row and each message whole, with `compact`

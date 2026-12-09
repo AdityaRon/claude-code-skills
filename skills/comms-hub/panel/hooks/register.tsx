@@ -45,6 +45,9 @@ let shown = 0
 // Minute reads since the timer was armed, and whether a check is in flight.
 let minutes = 0
 let checking = false
+// A tick failed at the last read: notified at the first, and again only after
+// a read with none. A reload starts it over, so one still failing is said again.
+let failing = false
 
 async function script($: EngineInterface, name: string, args: string[], timeoutMs: number) {
   const bin = `${$.plugin.root}/../bin`
@@ -122,6 +125,13 @@ async function refresh($: EngineInterface): Promise<Snapshot> {
     return got.problem && cur.panel ? { panel: cur.panel, problem: got.problem, readAt: got.readAt } : got
   })
   await pin($, next)
+  // A tick Claude Code could not send (an expired login) logs nothing, and no
+  // one may be looking at the pane: the first is said as a notification too.
+  if (!next.problem && next.panel) {
+    const failed = next.panel.failed ?? ''
+    if (failed && !failing) void $.ui.notify(failed, { title: 'Comms', key: 'tick-failed' }).catch(() => undefined)
+    failing = failed !== ''
+  }
   return next
 }
 
@@ -210,7 +220,7 @@ function counts(p: Panel, since: number): string {
 // One line for the status line while a phone is attached.
 function statusLine(s: Snapshot, since: number): string {
   if (!s.panel) return s.problem || 'Comms: reading the state'
-  return `Comms: ${counts(s.panel, since)} · next tick ${s.panel.next_tick} · `
+  return `Comms: ${s.panel.failed ? `${s.panel.failed} · ` : ''}${counts(s.panel, since)} · next tick ${s.panel.next_tick} · `
     + (s.problem ? `read failed, as of ${s.panel.read}` : '/comms for the list')
 }
 
@@ -230,7 +240,7 @@ function summary(s: Snapshot, since: number): string {
   const fresh = freshOf(p, since)
   return [
     ...(s.problem ? [`read failed, showing ${p.read}: ${s.problem}`] : []),
-    `Comms${p.day ? ` · ${p.day}` : ''}: ${counts(p, since)} · next tick ${p.next_tick}${p.trigger ? ` · ${p.trigger}` : ''}`,
+    `Comms${p.day ? ` · ${p.day}` : ''}: ${counts(p, since)} · next tick ${p.next_tick}${p.trigger ? ` · ${p.trigger}` : ''}${p.failed ? ` · ${p.failed}` : ''}`,
     ...p.needs.map(n => `● ${words(n.ref, n.target, n.note)}: ${n.text}`),
     ...(p.prs?.rows ?? []).filter(r => r.needs).map(r => `● ${r.line}`),
     // The status before the message, as in the pane: a phone's narrow line cuts the end.
@@ -380,10 +390,11 @@ export const register: Register = on => {
     const days = prs.days.some(d => d.reviewed || d.approved || d.merged) ? prs.days : []
     const col = (v: string | number) => `${v}`.padStart(7)
     // The foot is dim but for the problems the user should see: an expired
-    // trigger, and the ticks missed since the last scan.
-    const foot = [p.trigger, ...`next tick ${p.next_tick} · last scan: ${p.last_tick} · read ${p.read}`.split(' · ')]
+    // trigger, a tick that failed (its text holds ' · ', so it is not split),
+    // and the ticks missed since the last scan.
+    const foot = [p.trigger, p.failed, ...`next tick ${p.next_tick} · last scan: ${p.last_tick} · read ${p.read}`.split(' · ')]
       .filter(Boolean) as string[]
-    const problem = (part: string) => part === p.trigger || part.endsWith('missed since')
+    const problem = (part: string) => part === p.trigger || part === p.failed || part.endsWith('missed since')
     // A status is green only once checked; re-check due waits on the next tick, so plain.
     const goingColor = (g: { status: string; warn: boolean }) =>
       g.warn ? 'warning' : g.status.startsWith('gated') ? 'success' : undefined

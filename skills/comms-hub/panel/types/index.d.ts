@@ -47,6 +47,9 @@ export type Panel = {
   read: string
   // "trigger expired Tue 10:07" once Claude Code deleted the tick's trigger; a hub.py from before prints none.
   trigger?: string
+  // "09:44 tick failed: Login expired · Please run /login" when the newest tick since
+  // the last scan ended on Claude Code's API error reply; a hub.py from before prints none.
+  failed?: string
 }
 
 // What the pane draws, as last read.

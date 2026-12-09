@@ -67,12 +67,25 @@ Mutations (run.py --mutate applies each and expects this file to fail):
   trigger-expiry-unsaid: hub.py: `return f"trigger expired {_when(cfg, gone)}"` => `return ""`
   trigger-expiry-early: hub.py: `if not gone or gone > now() or (last_scan and last_scan > gone):` => `if not gone or (last_scan and last_scan > gone):`
   trigger-renewed-unread: hub.py: `if not gone or gone > now() or (last_scan and last_scan > gone):` => `if not gone or gone > now():`
-  trigger-scans-unpassed: hub.py: `"trigger": trigger_expired(cfg, parse_time(rows[scans[-1]]["ts"]) if scans else None)}` => `"trigger": trigger_expired(cfg)}`
+  trigger-scans-unpassed: hub.py: `"trigger": trigger_expired(cfg, parse_time(rows[scans[-1]]["ts"]) if scans else None),` => `"trigger": trigger_expired(cfg),`
   trigger-junk-crashes: hub.py: `    except ValueError:
         return ""
     gone =` => `    except OSError:
         return ""
     gone =`
+  failed-unsaid: hub.py: `"failed": failed_line(cfg, failed) if failed else ""}` => `"failed": ""}`
+  failed-any-reply: hub.py: `if d.get("type") != "assistant" or not d.get("isApiErrorMessage"):` => `if d.get("type") != "assistant":`
+  failed-not-cleared: hub.py: `tick[1] = api_error_text(d)` => `tick[1] = tick[1] or api_error_text(d)`
+  failed-before-scan: hub.py: `tick = [at, None] if at and at > after else None` => `tick = [at, None] if at else None`
+  failed-subagent: hub.py: `if not isinstance(d, dict) or d.get("isSidechain"):` => `if not isinstance(d, dict):`
+  failed-old-file-read: hub.py: `if p.stat().st_mtime < after.timestamp():` => `if False:`
+  failed-oldest-wins: hub.py: `(newest is None or tick[0] > newest[0])` => `(newest is None or True)`
+  failed-no-login-hint: hub.py: `hint = " · run /login" if` => `hint = "" if`
+  failed-head-read: hub.py: `f.seek(max(0, size - TAIL_BYTES))
+                lines = f.read()` => `f.seek(0)
+                lines = f.read(TAIL_BYTES)`
+  failed-read-every-minute: hub.py: `if due else None` => `if scans else None`
+  failed-waits-for-grace: hub.py: `due = untraced(cfg, parse_time(rows[scans[-1]]["ts"]), now(), rows) if scans else []` => `due = late`
   next-tick-ignores-lag: hub.py: `nxt = next_tick(cfg, now() - lag)` => `nxt = next_tick(cfg, now())`
   lag-unshown: hub.py: `+ (f" (+{lag_m}m lately)" if lag_m else "")` => `+ ""`
   lag-the-latest: hub.py: `return lags[len(lags) // 2] if len(lags) >= 3 else None` => `return lags[-1] if len(lags) >= 3 else None`
@@ -101,7 +114,7 @@ Mutations (run.py --mutate applies each and expects this file to fail):
   kindless-id-refused: hub.py: `text = "a note whose text is in the detail"` => `pass`
   panel-key-renamed: hub.py: `"read": f"{local_now(cfg):%H:%M}",` => `"read_at": f"{local_now(cfg):%H:%M}",`
   fixture-key-typed-wrong: panel/panel.test.tsx: `"parked": 0,` => `"parked": "0",`
-  fixture-key-missing: panel/panel.test.tsx: `"trigger": ""
+  fixture-key-missing: panel/panel.test.tsx: `"failed": ""
 } /* fixture:end */` => `"_": ""
 } /* fixture:end */`
 """
@@ -468,6 +481,108 @@ class NoTickDue(unittest.TestCase):
             main_out("log", "--kind", "held", "a fold-in is expected", now="2026-10-21T14:00:00+00:00")
             p = json.loads(main_out("panel")[1])
         self.assertEqual(p["last_tick"], "Tue 17:44, 1 event · 4 missed since")
+
+
+def fired(ts, text="comms-hub tick"):
+    """The tick's prompt as a scheduled fire writes it."""
+    return {"type": "user", "isMeta": True, "scheduledFireId": "f1", "timestamp": ts,
+            "message": {"role": "user", "content": text}}
+
+
+def api_error(ts, text="Login expired · Please run /login", error="authentication_failed", **over):
+    """The reply Claude Code writes in the model's place when it cannot send a turn."""
+    return {"type": "assistant", "isApiErrorMessage": True, "error": error, "timestamp": ts,
+            "message": {"model": "<synthetic>", "role": "assistant", "content": [{"type": "text", "text": text}]},
+            **over}
+
+
+def replied(ts):
+    return {"type": "assistant", "timestamp": ts,
+            "message": {"model": "claude", "role": "assistant", "content": [{"type": "text", "text": "Nothing new."}]}}
+
+
+class TickFailed(unittest.TestCase):
+    """12-07: four ticks got "Login expired" from Claude Code itself and no model
+    call, so none logged a scan, and the pane said only that ticks were missed.
+    The 09:07 tick scanned at 09:14; the 09:37 tick is the one that fails."""
+
+    def setUp(self):
+        env = Env(now=NOW)
+        self.dir = env.__enter__().dir
+        self.addCleanup(env.__exit__, None, None, None)
+        main_out("log", "--kind", "scan", "scan started", now="2026-10-21T16:14:00+00:00")
+        self.root = self.dir / "projects"
+        root = mock.patch.object(hub, "projects_root", return_value=self.root)
+        root.start()
+        self.addCleanup(root.stop)
+
+    def transcript(self, rows, name="comms.jsonl", written=None, first=""):
+        p = self.root / "proj" / name
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(first + "".join(json.dumps(r) + "\n" for r in rows))
+        if written:
+            t = hub.parse_time(written).timestamp()
+            os.utime(p, (t, t))
+        return p
+
+    def failed(self, at="2026-10-21T16:39:00+00:00"):
+        return json.loads(main_out("panel", now=at)[1])["failed"]
+
+    def test_a_tick_that_got_an_api_error_says_so_before_it_counts_as_missed(self):
+        p = self.transcript([fired("2026-10-21T16:38:00Z"), api_error("2026-10-21T16:38:01Z")])
+        soon = json.loads(main_out("panel", now="2026-10-21T16:39:00+00:00")[1])
+        self.assertEqual((soon["failed"], soon["last_tick"]),
+                         ("09:38 tick failed: Login expired · Please run /login", "09:14, quiet"),
+                         "the turn that failed ended at 09:38; the 09:37 tick is missed only from 09:42")
+        with p.open("a") as f:
+            f.write(json.dumps(fired("2026-10-21T17:08:00Z")) + "\n" + json.dumps(api_error("2026-10-21T17:08:01Z")) + "\n")
+        later = json.loads(main_out("panel", now="2026-10-21T17:20:00+00:00")[1])
+        self.assertEqual((later["failed"], later["last_tick"]),
+                         ("10:08 tick failed: Login expired · Please run /login", "09:14, quiet · 2 missed since"))
+
+    def test_a_tick_that_ran_or_is_running_has_not_failed(self):
+        for rows, why in [([fired("2026-10-21T16:38:00Z"), replied("2026-10-21T16:38:30Z")], "it ran"),
+                          ([fired("2026-10-21T16:38:00Z"), api_error("2026-10-21T16:38:01Z"),
+                            replied("2026-10-21T16:38:40Z")], "a retry went through"),
+                          ([fired("2026-10-21T16:38:00Z")], "it is still running")]:
+            self.transcript(rows)
+            self.assertEqual(self.failed(), "", why)
+
+    def test_only_a_tick_since_the_last_scan_in_a_session_transcript_written_since_counts(self):
+        quoted = {"type": "user", "timestamp": "2026-10-21T16:38:00Z", "message": {"role": "user", "content": [
+            {"type": "tool_result", "content": "comms-hub tick"}]}}
+        for rows, written, why in [
+                ([fired("2026-10-21T16:10:00Z"), api_error("2026-10-21T16:10:01Z")], None, "before the 09:14 scan"),
+                ([fired("2026-10-21T16:38:00Z"), api_error("2026-10-21T16:38:01Z", isSidechain=True)], None,
+                 "a subagent's error"),
+                ([quoted, api_error("2026-10-21T16:38:01Z")], None, "a tool result quoting the prompt"),
+                ([fired("2026-10-21T16:38:00Z"), api_error("2026-10-21T16:38:01Z")], "2026-10-21T16:00:00+00:00",
+                 "a file last written before the scan is not read")]:
+            self.transcript(rows, written=written)
+            self.assertEqual(self.failed(), "", why)
+
+    def test_the_newest_failed_tick_is_said_whichever_transcript_holds_it(self):
+        self.transcript([fired("2026-10-21T17:08:00Z"), api_error("2026-10-21T17:08:01Z", "Rate limited", "rate_limit")],
+                        name="a.jsonl")
+        self.transcript([fired("2026-10-21T16:38:00Z"), api_error("2026-10-21T16:38:01Z")], name="b.jsonl")
+        self.assertEqual(self.failed("2026-10-21T17:20:00+00:00"), "10:08 tick failed: Rate limited")
+
+    def test_an_error_that_is_a_login_names_login(self):
+        for text, error, want in [("", "authentication_failed", "authentication_failed · run /login"),
+                                  ("OAuth token expired. Log in again.", "authentication_failed",
+                                   "OAuth token expired. Log in again. · run /login"),
+                                  ("API Error: Rate limit reached", "rate_limit", "API Error: Rate limit reached")]:
+            self.transcript([fired("2026-10-21T16:38:00Z"), api_error("2026-10-21T16:38:01Z", text, error)])
+            self.assertEqual(self.failed(), f"09:38 tick failed: {want}")
+
+    def test_the_end_of_a_long_transcript_is_read(self):
+        big = json.dumps({"type": "assistant", "message": {"content": "x" * (hub.TAIL_BYTES * 2)}}) + "\n"
+        self.transcript([fired("2026-10-21T16:38:00Z"), api_error("2026-10-21T16:38:01Z")], first=big)
+        self.assertEqual(self.failed(), "09:38 tick failed: Login expired · Please run /login")
+
+    def test_no_transcript_is_read_while_no_tick_is_due(self):
+        with mock.patch.object(hub, "failed_tick", side_effect=AssertionError("read between ticks")):
+            self.assertEqual(self.failed("2026-10-21T16:30:00+00:00"), "", "09:30: the 09:07 tick scanned at 09:14")
 
 
 SHA1, SHA2 = "1" * 40, "2" * 40

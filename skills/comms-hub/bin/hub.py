@@ -534,16 +534,90 @@ def tick_transcript(root: Path, prompt: str = "comms-hub tick", days: int = 2) -
                     d = json.loads(line)
                 except (ValueError, RecursionError):   # a row too deep to parse skips itself
                     continue
-                if not isinstance(d, dict):
-                    continue
-                m = d.get("message")
-                c = m.get("content") if isinstance(m, dict) else None
-                if isinstance(c, list):
-                    c = " ".join(b["text"] for b in c
-                                 if isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str))
-                if d.get("type") == "user" and isinstance(c, str) and c.strip().startswith(prompt):
+                if tick_prompt_row(d, prompt):
                     return p
     return None
+
+
+def row_text(d: dict) -> str | None:
+    """A transcript row's message as text: a string, or its text blocks joined."""
+    m = d.get("message")
+    c = m.get("content") if isinstance(m, dict) else None
+    if isinstance(c, list):
+        c = " ".join(b["text"] for b in c
+                     if isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str))
+    return c if isinstance(c, str) else None
+
+
+def tick_prompt_row(d, prompt: str) -> bool:
+    """A user turn that starts with the tick prompt: not a tool result quoting it."""
+    if not isinstance(d, dict):
+        return False
+    c = row_text(d)
+    if d.get("type") == "user" and isinstance(c, str) and c.strip().startswith(prompt):
+        return True
+    return False
+
+
+# How much of a session transcript's end is read for a failed tick: a tick that
+# could not start wrote two rows there, its prompt and the error, and none after.
+TAIL_BYTES = 64 * 1024
+
+
+def api_error_text(d: dict) -> str | None:
+    """The first line of a reply Claude Code wrote in the model's place after an
+    API error ("Login expired · Please run /login"), else None: any other row."""
+    if d.get("type") != "assistant" or not d.get("isApiErrorMessage"):
+        return None
+    text = (row_text(d) or "").strip().split("\n")[0].strip()
+    return text or str(d.get("error") or "an API error")
+
+
+def failed_tick(root: Path, after: dt.datetime, prompt: str = "comms-hub tick") -> tuple[dt.datetime, str] | None:
+    """(when, what Claude Code said) for the newest tick after `after` whose turn
+    ended on an API error reply, else None. A tick it could not send (an expired
+    login, a rate limit) gets that reply and no model call, so it logs nothing and
+    read as a tick missed with no reason. Only the end of each session transcript
+    written since `after` is read; a reply after the error clears it."""
+    newest = None
+    for p in sorted(root.glob("*/*.jsonl")) if root.is_dir() else []:
+        try:
+            if p.stat().st_mtime < after.timestamp():
+                continue
+            with p.open("rb") as f:
+                size = f.seek(0, os.SEEK_END)
+                f.seek(max(0, size - TAIL_BYTES))
+                lines = f.read().decode(errors="replace").split("\n")
+        except OSError:
+            continue
+        tick = None
+        for line in lines[1:] if size > TAIL_BYTES else lines:   # the first is cut
+            if prompt not in line and '"assistant"' not in line:
+                continue
+            try:
+                d = json.loads(line)
+            except (ValueError, RecursionError):
+                continue
+            if not isinstance(d, dict) or d.get("isSidechain"):
+                continue
+            if tick_prompt_row(d, prompt):
+                try:
+                    at = parse_time(d.get("timestamp")) if isinstance(d.get("timestamp"), str) else None
+                except ValueError:
+                    at = None
+                tick = [at, None] if at and at > after else None
+            elif tick and d.get("type") == "assistant":
+                tick[1] = api_error_text(d)
+        if tick and tick[1] and (newest is None or tick[0] > newest[0]):
+            newest = (tick[0], tick[1])
+    return newest
+
+
+def failed_line(cfg: dict, failed: tuple[dt.datetime, str]) -> str:
+    """The panel's words for a failed tick; one whose error is a login says /login."""
+    at, text = failed
+    hint = " · run /login" if "/login" not in text and re.search(r"\blog ?in\b|authenticat", text, re.I) else ""
+    return f"{_when(cfg, at)} tick failed: {clip(text)}{hint}"
 
 
 CONTEXT_KEYS = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
@@ -1754,6 +1828,10 @@ def panel(cfg: dict) -> dict:
     lag_m = round(lag.total_seconds() / 60)
     # Ticks due since the last scan that have not run by their usual lag and a grace.
     late = untraced(cfg, parse_time(rows[scans[-1]]["ts"]), now() - lag - LATE_GRACE, rows) if scans else []
+    # Why a tick due since the last scan has not scanned, when Claude Code said:
+    # read from the transcripts only then, so not each minute between ticks.
+    due = untraced(cfg, parse_time(rows[scans[-1]]["ts"]), now(), rows) if scans else []
+    failed = failed_tick(projects_root(), parse_time(rows[scans[-1]]["ts"])) if due else None
     verdicts = {}
     for r in asks:
         m = re.search(r"github\.com/([\w.-]+)/([\w.-]+)/pull/(\d+)", r["ref"] or "") \
@@ -1773,7 +1851,8 @@ def panel(cfg: dict) -> dict:
                 "quiet" if not since_scan else f"{len(since_scan)} event{'s' * (len(since_scan) != 1)}")
             + (f" · {len(late)} missed since" if late else "")
             if scans else "none yet", "read": f"{local_now(cfg):%H:%M}",
-            "trigger": trigger_expired(cfg, parse_time(rows[scans[-1]]["ts"]) if scans else None)}
+            "trigger": trigger_expired(cfg, parse_time(rows[scans[-1]]["ts"]) if scans else None),
+            "failed": failed_line(cfg, failed) if failed else ""}
 
 
 def trigger_expired(cfg: dict, last_scan: dt.datetime | None = None) -> str:
