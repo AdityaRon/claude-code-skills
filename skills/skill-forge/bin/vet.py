@@ -29,8 +29,10 @@ not listed below, and the environment read outside Python can give NO MATCH.
 Every file is read as text, comments, Markdown code blocks, fixtures/,
 templates/ and node_modules/ included; a fenced block in Markdown whose info
 string names a shell or Python (sh, bash, zsh, shell, console, python, py,
-python3) is also read as code of that kind, with the file's line numbers. No comment silences a rule, since one
-inside the folder would be a bypass.
+python3) is also read as code of that kind, with the file's line numbers: at any
+indent or after a list marker, its lines less the opener's indent. One inside a
+> quote is not. No comment silences a rule, since one inside the folder would be
+a bypass.
 
 FAIL (exit 5) when a FAIL rule matched. WARN (3) when a WARN rule matched or a
 file was not read whole. NO MATCH (0) when no rule matched and every file was
@@ -230,8 +232,9 @@ MAGIC = [(b"\x7fELF", "ELF"), (b"\xfe\xed\xfa\xce", "Mach-O"), (b"\xfe\xed\xfa\x
          (b"\xcf\xfa\xed\xfe", "Mach-O"), (b"\xca\xfe\xba\xbe", "Mach-O universal (or a Java class)"), (b"\xca\xfe\xba\xbf", "Mach-O universal")]
 ARCHIVES = [(b"PK\x03\x04", "zip"), (b"PK\x05\x06", "zip"), (b"\x1f\x8b", "gzip"), (b"BZh", "bzip2"), (b"\xfd7zXZ\x00", "xz"),
             (b"7z\xbc\xaf\x27\x1c", "7z"), (b"\x28\xb5\x2f\xfd", "zstd"), (b"Rar!\x1a\x07", "rar")]
-# A fenced block's opener; the info string's first word names its language.
-FENCE_OPEN = re.compile(r"[ \t]{0,3}(`{3,}|~{3,})[ \t]*([^\s`]*)")
+# A fenced block's opener, at any indent or after a list marker (a block in a list
+# item); the info string's first word names its language.
+FENCE_OPEN = re.compile(r"([ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)?)(`{3,}|~{3,})[ \t]*([^\s`]*)")
 BLOCK_KIND = {"sh": "sh", "bash": "sh", "zsh": "sh", "shell": "sh", "console": "sh", "python": "py", "py": "py", "python3": "py"}
 COOKIE = re.compile(rb"^[ \t\f]*#.*?coding[:=][ \t]*([-\w.]+)")
 
@@ -862,21 +865,22 @@ def walk(root: str, unscanned: list):
 
 def code_blocks(text: str):
     """(kind, the line of its opener, its body) for each fenced block whose info string names a
-    shell or Python. A block with no closing fence runs to the end of the file."""
+    shell or Python, each body line less up to the opener's indent (a list marker counts). A
+    block with no closing fence runs to the end of the file."""
     lines, i, out = text.split("\n"), 0, []
     while i < len(lines):
         m = FENCE_OPEN.match(lines[i])
         if m is None:
             i += 1
             continue
-        fence = m.group(1)
-        close = re.compile(r"[ \t]{0,3}" + re.escape(fence[0]) + "{" + str(len(fence)) + r",}[ \t]*$")
+        fence, indent = m.group(2), re.compile(r"[ \t]{0,%d}" % len(m.group(1)))
+        close = re.compile(r"[ \t]*" + re.escape(fence[0]) + "{" + str(len(fence)) + r",}[ \t]*$")
         j = i + 1
         while j < len(lines) and not close.match(lines[j]):
             j += 1
-        kind = BLOCK_KIND.get(m.group(2).lower())
+        kind = BLOCK_KIND.get(m.group(3).lower())
         if kind:
-            out.append((kind, i + 1, "\n".join(lines[i + 1:j])))
+            out.append((kind, i + 1, "\n".join(ln[indent.match(ln).end():] for ln in lines[i + 1:j])))
         i = j + 1
     return out
 

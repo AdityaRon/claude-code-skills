@@ -625,6 +625,9 @@ def compare_archetype(arch: str, existing: Path, **kw) -> int:
 
 
 def main(argv=None) -> int:
+    args = sys.argv[1:] if argv is None else list(argv)
+    if args[:1] == ["vet"]:       # vet reads its own arguments, so a usage error exits 1 as vet.py's does
+        return vet.main(args[1:], command=sys.argv if argv is None else ["forge.py", *args])
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__.split("\n\n", 1)[1])
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("list")
@@ -650,12 +653,10 @@ def main(argv=None) -> int:
     c.add_argument("--draft-engine")
     c.add_argument("--existing-engine")
     c.add_argument("--timeout", type=int, default=120)
-    vt = sub.add_parser("vet", help="a static check of someone else's skill folder before installing it")
+    vt = sub.add_parser("vet", help="a static check of someone else's skill folder before installing it")   # for --help; main hands vet its arguments
     vt.add_argument("dir", help="a local folder; vet refuses a URL")
     vt.add_argument("--json", action="store_true")
     a = p.parse_args(argv)
-    if a.cmd == "vet":
-        return vet.main([a.dir, *(["--json"] if a.json else [])], command=sys.argv if argv is None else ["forge.py", *argv])
     if a.cmd == "compare":
         want = 1 if a.archetype else 2
         if len(a.dirs) != want or not all(x.is_dir() for x in a.dirs):

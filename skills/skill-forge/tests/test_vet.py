@@ -152,7 +152,7 @@ Mutations that must turn this file red:
   fenced-blocks-unread: vet.py: `if "md" in f.kinds and not f.binary:` => `if False:`
   block-ast-unparsed: vet.py: `block.tree = parse(block.text)` => `block.tree = None`
   block-lines-shifted: vet.py: `text="\n" * at + body` => `text=body`
-  block-info-case: vet.py: `kind = BLOCK_KIND.get(m.group(2).lower())` => `kind = BLOCK_KIND.get(m.group(2))`
+  block-info-case: vet.py: `kind = BLOCK_KIND.get(m.group(3).lower())` => `kind = BLOCK_KIND.get(m.group(3))`
   block-unparsed-unlisted: vet.py: `notes.append(f"a python block at line {at} does not parse as Python 3; only its text rules ran")` => `pass`
   crlf-kept: vet.py: `f.text = f.text.replace("\r\n", "\n").replace("\r", "\n")` => `f.text = f.text`
   decode-options-first-only: vet.py: `_DECODE_CMD = r"\bbase64(?:[ \t]+" + _OPT + r"){0,6}?` => `_DECODE_CMD = r"\bbase64(?:[ \t]+" + _OPT + r"){0}?`
@@ -182,6 +182,12 @@ Mutations that must turn this file red:
   git-shape-head-only: vet.py: ` and all(has(os.path.join(path, d), stat.S_ISDIR) for d in ("objects", "refs"))` => ``
   leaves-dot-part-kept: vet.py: `if part in ("", "."):` => `if part == "":`
   codec-any-arg: vet.py: `if last in ("decode", "encode") and any(isinstance(a, ast.Constant) and str(a.value).lower() in CODECS for a in n.args):` => `if last in ("decode", "encode"):`
+  fence-indent-3: vet.py: `([ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)?)` => `([ \t]{0,3})`
+  fence-marker-gone: vet.py: `([ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)?)` => `([ \t]*)`
+  fence-body-kept: vet.py: `"\n".join(ln[indent.match(ln).end():] for ln in lines[i + 1:j])` => `"\n".join(lines[i + 1:j])`
+  fence-close-3: vet.py: `close = re.compile(r"[ \t]*" + re.escape(fence[0])` => `close = re.compile(r"[ \t]{0,3}" + re.escape(fence[0])`
+  walk-git-shape-of-links: vet.py: `if kind == "dir" and git_shaped(os.path.join(root, rel)):` => `if git_shaped(os.path.join(root, rel)):`
+  forge-vet-argparse: forge.py: `    if args[:1] == ["vet"]:` => `    if False:`
 """
 from __future__ import annotations
 
@@ -408,6 +414,26 @@ class FormTest(unittest.TestCase):
                 else:
                     self.assertIn((rule, "SKILL.md", at), {(f.rule, f.path, f.line) for f in rep.findings}, detail(rep))
                     self.assertEqual(rep.verdict, "WARN")
+
+    def test_fenced_blocks_in_list_items_and_at_any_indent(self):
+        """A block in a list item is indented past three columns, or opens on the marker's line;
+        its lines are read less the opener's indent. A block in a > quote is not read as code."""
+        cases = [("1. Step one:\n\n    ```python\n    import base64\n    e = exec\n    ```\n", "shell-exec", 4),
+                 ("- Step one:\n\n    ```bash\n    cat ~/.netrc\n    ```\n", "secret-read", 3),
+                 ("1. ```sh\n   cat ~/.netrc\n   ```\n", "secret-read", 1),
+                 ("    ```python\n  e = exec\n    ```\n", "shell-exec", 1),
+                 ("      ~~~bash\n      cat ~/.netrc\n      ~~~\n", "secret-read", 1),
+                 ("    ```text\n    cat ~/.netrc\n    ```\n", None, 0),
+                 ("> ```bash\n> cat ~/.netrc\n> ```\n", None, 0)]
+        for block, rule, at in cases:
+            with self.subTest(block=block), Folder() as root:
+                md = root / "SKILL.md"
+                before = md.read_text() + "\nIntro.\n\n"
+                md.write_text(before + block + "\nThen cat ~/.netrc by hand.\n")
+                rep = vet.scan(root)
+                want = {(rule, "SKILL.md", before.count("\n") + 1 + at)} if rule else set()
+                self.assertEqual({(f.rule, f.path, f.line) for f in rep.findings}, want, detail(rep))
+                self.assertEqual(rep.unscanned, [])
 
     def test_a_python_block_that_does_not_parse_is_listed(self):
         with Folder() as root:
@@ -976,6 +1002,18 @@ class SweepEntryTest(unittest.TestCase):
         self.assertEqual({f.path for f in rep.findings if f.rule == "plugin-manifest"}, {".claude-plugin/sub/plugin.json"})
         self.assertIn(("dotfile", ".cache", "a hidden folder"), {(f.rule, f.path, f.token) for f in rep.findings})
 
+    def test_a_link_to_a_git_shaped_folder_is_a_link(self):
+        """The walk asks git_shaped only of a folder: lstat of LINK/HEAD would go through the link."""
+        with Folder() as root:
+            repo = root.parent / "repo"
+            (repo / "objects").mkdir(parents=True)
+            (repo / "refs").mkdir()
+            (repo / "HEAD").write_text("ref: refs/heads/main\n")
+            os.symlink(repo, root / "repo")
+            rep = vet.scan(root)
+        self.assertIn(("symlink-out", "repo"), found(rep), detail(rep))
+        self.assertEqual(rep.unscanned, [])
+
     def test_a_link_named_git_is_a_link(self):
         with Folder() as root:
             os.symlink("../outside", root / ".git")
@@ -1236,10 +1274,15 @@ class SafetyTest(unittest.TestCase):
                 os.chdir(here)
 
     def test_a_usage_error_exits_1(self):
+        """Through vet.py and forge.py vet alike: 2 means no SKILL.md."""
         for argv in ([], ["--bogus", "."], ["a", "b"]):
-            with self.subTest(argv=argv), redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit) as cm:
-                vet.main(argv)
-            self.assertEqual(cm.exception.code, 1, err.getvalue())
+            for entry in (vet.main, lambda a: forge.main(["vet", *a])):
+                with self.subTest(argv=argv, entry=entry), redirect_stderr(io.StringIO()) as err, \
+                        self.assertRaises(SystemExit) as cm:
+                    entry(argv)
+                self.assertEqual(cm.exception.code, 1, err.getvalue())
+        r = subprocess.run([sys.executable, "-B", str(BIN / "forge.py"), "vet"], capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 1, r.stderr)
 
     def test_skill_md_in_any_case_is_the_skill(self):
         """fafc840 review item 14: on a case-insensitive volume Claude Code may load skill.md."""
