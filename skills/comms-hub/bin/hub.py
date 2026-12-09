@@ -559,9 +559,19 @@ def tick_prompt_row(d, prompt: str) -> bool:
     return False
 
 
-# How much of a session transcript's end is read for a failed tick: a tick that
-# could not start wrote two rows there, its prompt and the error, and none after.
-TAIL_BYTES = 64 * 1024
+# How much of a session transcript's end is searched for its newest tick prompt.
+# A turn writes request and attachment rows between its prompt and its reply: on
+# one machine (12-09) they ran to ~1 MB a row, and 493 of 1,435 prompts had over
+# 63 KB before their request row. Only the prompt row and what follows it parse.
+TAIL_BYTES = 8 * 1024 * 1024
+
+
+def _row(line: bytes):
+    """A transcript row parsed, else None: a row too deep or not JSON skips itself."""
+    try:
+        return json.loads(line)
+    except (ValueError, RecursionError):
+        return None
 
 
 def api_error_text(d: dict) -> str | None:
@@ -574,12 +584,13 @@ def api_error_text(d: dict) -> str | None:
 
 
 def failed_tick(root: Path, after: dt.datetime, prompt: str = "comms-hub tick") -> tuple[dt.datetime, str] | None:
-    """(when, what Claude Code said) for the newest tick after `after` whose turn
-    ended on an API error reply, else None. A tick it could not send (an expired
-    login, a rate limit) gets that reply and no model call, so it logs nothing and
-    read as a tick missed with no reason. Only the end of each session transcript
-    written since `after` is read; a reply after the error clears it."""
-    newest = None
+    """(when, what Claude Code said) for a tick after `after` whose turn ended on
+    an API error reply, else None: each session transcript written since `after`
+    is asked for its newest tick, and the newest of those that failed is said. A
+    tick Claude Code cannot send (an expired login, a rate limit) gets that reply
+    in the model's place, so it logs nothing and read as a tick missed with no
+    reason. A reply after the error (a retry that went through) clears it."""
+    newest, pb = None, prompt.encode()
     for p in sorted(root.glob("*/*.jsonl")) if root.is_dir() else []:
         try:
             if p.stat().st_mtime < after.timestamp():
@@ -587,29 +598,36 @@ def failed_tick(root: Path, after: dt.datetime, prompt: str = "comms-hub tick") 
             with p.open("rb") as f:
                 size = f.seek(0, os.SEEK_END)
                 f.seek(max(0, size - TAIL_BYTES))
-                lines = f.read().decode(errors="replace").split("\n")
+                data = f.read()
         except OSError:
             continue
-        tick = None
-        for line in lines[1:] if size > TAIL_BYTES else lines:   # the first is cut
-            if prompt not in line and '"assistant"' not in line:
+        # Back from the end to the newest line that is a tick prompt, not a quote of one.
+        d, i, end = None, data.rfind(pb), -1
+        while i != -1:
+            start = data.rfind(b"\n", 0, i) + 1
+            end = data.find(b"\n", i)
+            end = len(data) if end == -1 else end
+            d = _row(data[start:end])
+            if tick_prompt_row(d, prompt) and not d.get("isSidechain"):
+                break
+            d, i = None, data.rfind(pb, 0, start)
+        if d is None:
+            continue
+        try:
+            at = parse_time(d.get("timestamp")) if isinstance(d.get("timestamp"), str) else None
+        except ValueError:
+            at = None
+        if not at or at <= after:
+            continue
+        said = None
+        for line in data[end + 1:].split(b"\n"):
+            if b'"assistant"' not in line:
                 continue
-            try:
-                d = json.loads(line)
-            except (ValueError, RecursionError):
-                continue
-            if not isinstance(d, dict) or d.get("isSidechain"):
-                continue
-            if tick_prompt_row(d, prompt):
-                try:
-                    at = parse_time(d.get("timestamp")) if isinstance(d.get("timestamp"), str) else None
-                except ValueError:
-                    at = None
-                tick = [at, None] if at and at > after else None
-            elif tick and d.get("type") == "assistant":
-                tick[1] = api_error_text(d)
-        if tick and tick[1] and (newest is None or tick[0] > newest[0]):
-            newest = (tick[0], tick[1])
+            r = _row(line)
+            if isinstance(r, dict) and not r.get("isSidechain") and r.get("type") == "assistant":
+                said = api_error_text(r)
+        if said and (newest is None or at > newest[0]):
+            newest = (at, said)
     return newest
 
 

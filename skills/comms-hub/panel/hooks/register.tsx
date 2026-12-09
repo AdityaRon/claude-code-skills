@@ -130,6 +130,8 @@ async function refresh($: EngineInterface): Promise<Snapshot> {
   if (!next.problem && next.panel) {
     const failed = next.panel.failed ?? ''
     if (failed && !failing) void $.ui.notify(failed, { title: 'Comms', key: 'tick-failed' }).catch(() => undefined)
+    // Fixed: a host that holds it (the phone app) takes it back.
+    else if (!failed && failing) void $.ui.cancelNotify('tick-failed').catch(() => undefined)
     failing = failed !== ''
   }
   return next

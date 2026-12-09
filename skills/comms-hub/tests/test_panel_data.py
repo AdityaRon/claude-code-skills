@@ -75,15 +75,31 @@ Mutations (run.py --mutate applies each and expects this file to fail):
     gone =`
   failed-unsaid: hub.py: `"failed": failed_line(cfg, failed) if failed else ""}` => `"failed": ""}`
   failed-any-reply: hub.py: `if d.get("type") != "assistant" or not d.get("isApiErrorMessage"):` => `if d.get("type") != "assistant":`
-  failed-not-cleared: hub.py: `tick[1] = api_error_text(d)` => `tick[1] = tick[1] or api_error_text(d)`
-  failed-before-scan: hub.py: `tick = [at, None] if at and at > after else None` => `tick = [at, None] if at else None`
-  failed-subagent: hub.py: `if not isinstance(d, dict) or d.get("isSidechain"):` => `if not isinstance(d, dict):`
+  failed-not-cleared: hub.py: `said = api_error_text(r)` => `said = said or api_error_text(r)`
+  failed-before-scan: hub.py: `if not at or at <= after:` => `if not at:`
+  failed-subagent: hub.py: `if isinstance(r, dict) and not r.get("isSidechain") and r.get("type")` => `if isinstance(r, dict) and r.get("type")`
+  failed-subagent-prompt: hub.py: `if tick_prompt_row(d, prompt) and not d.get("isSidechain"):` => `if tick_prompt_row(d, prompt):`
   failed-old-file-read: hub.py: `if p.stat().st_mtime < after.timestamp():` => `if False:`
-  failed-oldest-wins: hub.py: `(newest is None or tick[0] > newest[0])` => `(newest is None or True)`
+  failed-oldest-wins: hub.py: `(newest is None or at > newest[0])` => `(newest is None or True)`
   failed-no-login-hint: hub.py: `hint = " · run /login" if` => `hint = "" if`
   failed-head-read: hub.py: `f.seek(max(0, size - TAIL_BYTES))
-                lines = f.read()` => `f.seek(0)
-                lines = f.read(TAIL_BYTES)`
+                data = f.read()` => `f.seek(0)
+                data = f.read(TAIL_BYTES)`
+  failed-window-64k: hub.py: `TAIL_BYTES = 8 * 1024 * 1024` => `TAIL_BYTES = 64 * 1024`
+  failed-stops-at-a-quote: hub.py: `d, i = None, data.rfind(pb, 0, start)` => `d, i = None, -1`
+  failed-deep-row-crashes: hub.py: `        return json.loads(line)
+    except (ValueError, RecursionError):` => `        return json.loads(line)
+    except ValueError:`
+  failed-list-row-crashes: hub.py: `if isinstance(r, dict) and not r.get("isSidechain")` => `if not r.get("isSidechain")`
+  failed-bad-time-crashes: hub.py: `        try:
+            at = parse_time(d.get("timestamp")) if isinstance(d.get("timestamp"), str) else None
+        except ValueError:
+            at = None
+        if not at` => `        at = parse_time(d.get("timestamp")) if isinstance(d.get("timestamp"), str) else None
+        if not at`
+  failed-error-body-kept: hub.py: `(row_text(d) or "").strip().split("\n")[0].strip()` => `(row_text(d) or "").strip()`
+  failed-no-fallback: hub.py: `return text or str(d.get("error") or "an API error")` => `return text or str(d.get("error"))`
+  failed-unclipped: hub.py: `tick failed: {clip(text)}{hint}` => `tick failed: {text}{hint}`
   failed-read-every-minute: hub.py: `if due else None` => `if scans else None`
   failed-waits-for-grace: hub.py: `due = untraced(cfg, parse_time(rows[scans[-1]]["ts"]), now(), rows) if scans else []` => `due = late`
   next-tick-ignores-lag: hub.py: `nxt = next_tick(cfg, now() - lag)` => `nxt = next_tick(cfg, now())`
@@ -483,10 +499,10 @@ class NoTickDue(unittest.TestCase):
         self.assertEqual(p["last_tick"], "Tue 17:44, 1 event · 4 missed since")
 
 
-def fired(ts, text="comms-hub tick"):
+def fired(ts, text="comms-hub tick", **over):
     """The tick's prompt as a scheduled fire writes it."""
     return {"type": "user", "isMeta": True, "scheduledFireId": "f1", "timestamp": ts,
-            "message": {"role": "user", "content": text}}
+            "message": {"role": "user", "content": text}, **over}
 
 
 def api_error(ts, text="Login expired · Please run /login", error="authentication_failed", **over):
@@ -519,7 +535,7 @@ class TickFailed(unittest.TestCase):
     def transcript(self, rows, name="comms.jsonl", written=None, first=""):
         p = self.root / "proj" / name
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(first + "".join(json.dumps(r) + "\n" for r in rows))
+        p.write_text(first + "".join((r if isinstance(r, str) else json.dumps(r)) + "\n" for r in rows))
         if written:
             t = hub.parse_time(written).timestamp()
             os.utime(p, (t, t))
@@ -555,6 +571,9 @@ class TickFailed(unittest.TestCase):
                 ([fired("2026-10-21T16:10:00Z"), api_error("2026-10-21T16:10:01Z")], None, "before the 09:14 scan"),
                 ([fired("2026-10-21T16:38:00Z"), api_error("2026-10-21T16:38:01Z", isSidechain=True)], None,
                  "a subagent's error"),
+                ([fired("2026-10-21T16:38:00Z", isSidechain=True), api_error("2026-10-21T16:38:01Z")], None,
+                 "a subagent's prompt"),
+                ([fired("not a time"), api_error("2026-10-21T16:38:01Z")], None, "a prompt with no time to read"),
                 ([quoted, api_error("2026-10-21T16:38:01Z")], None, "a tool result quoting the prompt"),
                 ([fired("2026-10-21T16:38:00Z"), api_error("2026-10-21T16:38:01Z")], "2026-10-21T16:00:00+00:00",
                  "a file last written before the scan is not read")]:
@@ -575,10 +594,40 @@ class TickFailed(unittest.TestCase):
             self.transcript([fired("2026-10-21T16:38:00Z"), api_error("2026-10-21T16:38:01Z", text, error)])
             self.assertEqual(self.failed(), f"09:38 tick failed: {want}")
 
-    def test_the_end_of_a_long_transcript_is_read(self):
-        big = json.dumps({"type": "assistant", "message": {"content": "x" * (hub.TAIL_BYTES * 2)}}) + "\n"
-        self.transcript([fired("2026-10-21T16:38:00Z"), api_error("2026-10-21T16:38:01Z")], first=big)
+    def test_the_error_is_its_first_line_cut_to_80_or_its_kind(self):
+        for text, error, want in [("API Error: 500\n{\"type\": \"error\"}", "server_error", "API Error: 500"),
+                                  ("", None, "an API error"),
+                                  ("a" * 200, "unknown", "a" * 79 + "…")]:
+            self.transcript([fired("2026-10-21T16:38:00Z"), api_error("2026-10-21T16:38:01Z", text, error)])
+            self.assertEqual(self.failed(), f"09:38 tick failed: {want}")
+
+    def test_rows_of_a_megabyte_between_the_prompt_and_the_error_are_read_past(self):
+        """A turn writes request and attachment rows before its reply: up to ~1 MB a
+        row on one machine, past the 64 KB first read here."""
+        blob = {"type": "api-request-blob", "timestamp": "2026-10-21T16:38:00Z", "blob": "x" * 1_100_000}
+        self.transcript([fired("2026-10-21T16:38:00Z"), blob, blob, api_error("2026-10-21T16:38:01Z")])
         self.assertEqual(self.failed(), "09:38 tick failed: Login expired · Please run /login")
+
+    def test_the_end_of_a_long_transcript_is_read(self):
+        big = json.dumps({"type": "assistant", "message": {"content": "x" * 8000}}) + "\n"
+        self.transcript([fired("2026-10-21T16:38:00Z"), api_error("2026-10-21T16:38:01Z")], first=big)
+        with mock.patch.object(hub, "TAIL_BYTES", 4096):
+            self.assertEqual(self.failed(), "09:38 tick failed: Login expired · Please run /login")
+
+    def test_a_row_that_cannot_be_read_skips_itself(self):
+        """Nested too deep to parse, not an object, or holding the prompt as a list
+        item: each after the prompt, and none ends the read."""
+        real_loads = json.loads
+
+        def loads(s, *a, **kw):   # the same row on every interpreter, as in test_hub
+            if isinstance(s, (str, bytes)) and ("[" * 1000 in s if isinstance(s, str) else b"[" * 1000 in s):
+                raise RecursionError("maximum recursion depth exceeded while decoding a JSON array")
+            return real_loads(s, *a, **kw)
+        deep = '{"type": "assistant", "x": ' + "[" * 2000 + "]" * 2000 + "}"
+        self.transcript([fired("2026-10-21T16:38:00Z"), deep, '["assistant"]', '["comms-hub tick", "user"]',
+                         api_error("2026-10-21T16:38:01Z")])
+        with mock.patch.object(hub.json, "loads", loads):
+            self.assertEqual(self.failed(), "09:38 tick failed: Login expired · Please run /login")
 
     def test_no_transcript_is_read_while_no_tick_is_due(self):
         with mock.patch.object(hub, "failed_tick", side_effect=AssertionError("read between ticks")):

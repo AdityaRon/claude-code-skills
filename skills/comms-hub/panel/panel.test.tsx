@@ -208,21 +208,25 @@ test('an expired trigger leads the foot, in amber', async ($, on) => {
 // 12-07: four ticks got "Login expired" from Claude Code and logged nothing, so
 // the pane only counted them missed, and no one was looking at it.
 const FAILED = '09:38 tick failed: Login expired · Please run /login'
-test('a tick that failed leads the foot in amber, and is notified once until a read with none', async ($, on) => {
+test('a tick that failed leads the foot in amber, and is notified once until a read with none, which takes it back', async ($, on) => {
   const out = world(on, { now: json({ ...PANEL, failed: FAILED }) })
   const notes: string[] = []
-  on('ui.notify', (_, e) => { notes.push(e.text); return { value: { isSent: true, channel: 'iterm2' } } })
+  const takenBack: string[] = []
+  on('ui.notify', (_, e) => { notes.push(e.text); return { value: { isSent: true, channel: 'client' } } })
+  on('ui.cancelNotify', (_, e) => { takenBack.push(e.key); return { value: { isSent: true } } })
   await $.command.run({ command: 'comms', args: '' })
 
   expect(await texts($)).toContain(`${FAILED} · next tick 10:07 · last scan: 09:45, 1 event · read 10:00`)
   expect(await colorOf($, /^09:38 tick failed: Login expired · Please run \/login$/)).toBe('warning')
   await $.command.run({ command: 'comms', args: '' })
-  expect(notes).toEqual([FAILED])
+  expect([notes, takenBack]).toEqual([[FAILED], []])
   out.now = json(PANEL)
   await $.command.run({ command: 'comms', args: '' })
+  await $.command.run({ command: 'comms', args: '' })
+  expect(takenBack).toEqual(['tick-failed'])
   out.now = json({ ...PANEL, failed: '10:08 tick failed: Rate limited' })
   await $.command.run({ command: 'comms', args: '' })
-  expect(notes).toEqual([FAILED, '10:08 tick failed: Rate limited'])
+  expect([notes, takenBack]).toEqual([[FAILED, '10:08 tick failed: Rate limited'], ['tick-failed']])
 })
 
 test('a tick that failed leads the phone status line and the /comms text', async ($, on) => {
