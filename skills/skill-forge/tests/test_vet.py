@@ -186,7 +186,8 @@ Mutations that must turn this file red:
   fence-indent-3: vet.py: `([ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)?)` => `([ \t]{0,3})`
   fence-marker-gone: vet.py: `([ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)?)` => `([ \t]*)`
   fence-body-kept: vet.py: `"\n".join(ln[indent.match(ln).end():] for ln in lines[i + 1:j])` => `"\n".join(lines[i + 1:j])`
-  fence-close-3: vet.py: `close = re.compile(r"[ \t]*" + re.escape(fence[0])` => `close = re.compile(r"[ \t]{0,3}" + re.escape(fence[0])`
+  fence-close-3: vet.py: `close = re.compile(r"[ \t]{0,%d}" % (len(m.group(1)) + 3)` => `close = re.compile(r"[ \t]{0,3}"`
+  fence-close-any-indent: vet.py: `close = re.compile(r"[ \t]{0,%d}" % (len(m.group(1)) + 3)` => `close = re.compile(r"[ \t]*"`
   walk-git-shape-of-links: vet.py: `if kind == "dir" and git_shaped(os.path.join(root, rel)):` => `if git_shaped(os.path.join(root, rel)):`
   forge-vet-argparse: forge.py: `    if args[:1] == ["vet"]:` => `    if False:`
 """
@@ -429,7 +430,8 @@ class FormTest(unittest.TestCase):
 
     def test_fenced_blocks_in_list_items_and_at_any_indent(self):
         """A block in a list item is indented past three columns, or opens on the marker's line;
-        its lines are read less the opener's indent. A block in a > quote is not read as code."""
+        its lines are read less the opener's indent, and its closer sits at most three columns past
+        that indent (a deeper fence line is content). A block in a > quote is not read as code."""
         cases = [("1. Step one:\n\n    ```python\n    import base64\n    e = exec\n    ```\n", "shell-exec", 4),
                  ("- Step one:\n\n    ```bash\n    cat ~/.netrc\n    ```\n", "secret-read", 3),
                  ("1. ```sh\n   cat ~/.netrc\n   ```\n", "secret-read", 1),
@@ -437,6 +439,7 @@ class FormTest(unittest.TestCase):
                  ("    ```python\n  e = exec\n    ```\n", "shell-exec", 1),
                  ("      ~~~bash\n      cat ~/.netrc\n      ~~~\n", "secret-read", 1),
                  ("    ```text\n    cat ~/.netrc\n    ```\n", None, 0),
+                 ("```bash\necho hi\n    ```\ncat ~/.netrc\n```\n", "secret-read", 3),
                  ("> ```bash\n> cat ~/.netrc\n> ```\n", None, 0)]
         for block, rule, at in cases:
             with self.subTest(block=block), Folder() as root:

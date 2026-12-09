@@ -865,8 +865,8 @@ def walk(root: str, unscanned: list):
 
 def code_blocks(text: str):
     """(kind, the line of its opener, its body) for each fenced block whose info string names a
-    shell or Python, each body line less up to the opener's indent (a list marker counts). A
-    block with no closing fence runs to the end of the file."""
+    shell or Python, each body line less up to the opener's indent (a list marker counts). The
+    closer sits at most three columns past that indent; a block with none runs to the end of the file."""
     lines, i, out = text.split("\n"), 0, []
     while i < len(lines):
         m = FENCE_OPEN.match(lines[i])
@@ -874,7 +874,7 @@ def code_blocks(text: str):
             i += 1
             continue
         fence, indent = m.group(2), re.compile(r"[ \t]{0,%d}" % len(m.group(1)))
-        close = re.compile(r"[ \t]*" + re.escape(fence[0]) + "{" + str(len(fence)) + r",}[ \t]*$")
+        close = re.compile(r"[ \t]{0,%d}" % (len(m.group(1)) + 3) + re.escape(fence[0]) + "{" + str(len(fence)) + r",}[ \t]*$")
         j = i + 1
         while j < len(lines) and not close.match(lines[j]):
             j += 1
