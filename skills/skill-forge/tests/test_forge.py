@@ -601,7 +601,7 @@ class InputTest(unittest.TestCase):
             d = forge.draft("metrics-query", "job-latency", "why is it slow", out=tmp / "d")
             lines = (d / "SKILL.md").read_text().splitlines(keepends=True)
             i = next(n for n, ln in enumerate(lines) if ln.startswith("description:"))
-            lines[i] = 'description: Use when asked x "​"" y {​{ z "\t"" w. More.\n'
+            lines[i] = 'description: Use when asked x "\u200b"" y {\u200b{ z "\t"" w. More.\n'
             (d / "SKILL.md").write_text("".join(lines))
             rc, out, err = quiet(forge.main, ["compare", "--archetype", "metrics-query", str(d)])
             self.assertEqual((rc, err), (0, ""), out)
