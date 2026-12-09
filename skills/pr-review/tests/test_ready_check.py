@@ -16,6 +16,14 @@ Mutations (run.py --mutate applies each and expects this file to fail):
   head-move-unseen: ready-check.sh: `if [[ "$AFTER" != "$HEAD" ]]; then` => `if false; then`
   checks-only-unlabelled: ready-check.sh: `if [[ $RC -eq 0 && -n "$SHA" ]]; then` => `if [[ $RC -eq 0 ]]; then`
   hidden-list-is-none: ready-check.sh: `if .protected == true and (.protection.required_status_checks.contexts | type) != "array"` => `if false`
+  delta-status-unchecked: ready-check.sh: `.status == "ahead" and` => `true and`
+  delta-empty-ok: ready-check.sh: `(.files | length) >= 1 and` => `true and`
+  delta-cap-unchecked: ready-check.sh: `(.files | length) < 300` => `(.files | length) < 99999`
+  delta-removed-ok: ready-check.sh: `(.status == "added" or .status == "modified") and` => `true and`
+  delta-templates-ok: ready-check.sh: `any(. == "templates" or . == "fixtures")` => `any(. == "none")`
+  delta-any-py-ok: ready-check.sh: `"^test_.*\\.py$|` => `"\\.py$|`
+  delta-docs-anywhere: ready-check.sh: `($f == "README.md" or $f == "CHANGELOG.md")` => `($f | test("(README|CHANGELOG)\\.md$"))`
+  delta-compare-failure-ignored: ready-check.sh: `echo "ready-check: gh api compare $SHA...$HEAD failed: $CMP"; exit 2` => `CMP='{}'`
 """
 from __future__ import annotations
 
@@ -34,7 +42,7 @@ HEAD = "a" * 40
 # gh api runs the script's own --jq over FAKE_BRANCH (the branch, with its
 # protection) or FAKE_RULES (the rulesets' rules), as GitHub returns them; gh pr checks prints
 # FAKE_REQUIRED (with --required) or FAKE_ALL as JSON, or the message gh gives
-# when there are none. FAKE_CHECKS_RC is gh's status for a JSON answer (8: some pending).
+# when there are none; gh api .../compare/... prints FAKE_COMPARE (or fails with FAKE_COMPARE_FAIL). FAKE_CHECKS_RC is gh's status for a JSON answer (8: some pending).
 FAKE_GH = r"""#!/usr/bin/env bash
 args="$*"; printf '%s GH_REPO=%s\n' "${args//$'\n'/ }" "${GH_REPO:-}" >> "$FAKE_LOG"
 case "$1 $2" in
@@ -46,6 +54,9 @@ case "$1 $2" in
     echo headRefOid >> "$FAKE_LOG.views" ;;
   "api repos/{owner}/{repo}/"*)
     [[ -n "${FAKE_API_FAIL:-}" ]] && { echo "HTTP 403: Resource not accessible" >&2; exit 1; }
+    case "$2" in */compare/*)
+      [[ -n "${FAKE_COMPARE_FAIL:-}" ]] && { echo "HTTP 404: Not Found" >&2; exit 1; }
+      printf '%s\n' "$FAKE_COMPARE"; exit 0 ;; esac
     q=""; prev=""; for a in "$@"; do [[ "$prev" == --jq ]] && q=$a; prev=$a; done
     case "$2" in */rules/branches/main) doc=$FAKE_RULES ;; */branches/main) doc=$FAKE_BRANCH ;; *) exit 3 ;; esac
     printf '%s' "$doc" | jq -r "$q" ;;
@@ -60,6 +71,13 @@ case "$1 $2" in
   *) echo "unexpected: $*" >&2; exit 3 ;;
 esac
 """
+
+
+def delta(*files, status="ahead"):
+    """A compare response: each file is a path, or a (path, status) pair."""
+    return {"status": status, "files": [
+        {"filename": f, "status": "modified"} if isinstance(f, str) else {"filename": f[0], "status": f[1]}
+        for f in files]}
 
 
 def checks(*pairs):
@@ -80,7 +98,7 @@ class ReadyCheck(unittest.TestCase):
         shutil.rmtree(self.dir, ignore_errors=True)
 
     def run_it(self, *args, head=HEAD, required=None, all_=None, rc=0, protected="", rules="", head2="",
-               api_fail="", branch=None):
+               api_fail="", branch=None, compare=None, compare_fail=""):
         (self.dir / "log.views").unlink(missing_ok=True)
         names = [n for n in protected.split("\n") if n]
         if branch is None:
@@ -93,7 +111,8 @@ class ReadyCheck(unittest.TestCase):
                "FAKE_HEAD": head, "GH_REPO": "", "FAKE_REQUIRED": required if required is not None else checks(("ci", "pass")),
                "FAKE_ALL": all_ if all_ is not None else checks(("ci", "pass")), "FAKE_CHECKS_RC": str(rc),
                "FAKE_BRANCH": json.dumps(branch), "FAKE_RULES": json.dumps(ruleset), "FAKE_HEAD2": head2,
-               "FAKE_API_FAIL": api_fail}
+               "FAKE_API_FAIL": api_fail, "FAKE_COMPARE": json.dumps(compare or {}),
+               "FAKE_COMPARE_FAIL": compare_fail}
         p = subprocess.run(["bash", str(SCRIPT), "17", *args], capture_output=True, text=True, env=env, timeout=30)
         return p.returncode, p.stdout + p.stderr
 
@@ -156,6 +175,56 @@ class ReadyCheck(unittest.TestCase):
         rc, out = self.run_it("--reviewed-sha", HEAD[:7])
         self.assertEqual(rc, 0, out)
         rc, out = self.run_it("--reviewed-sha", "not-a-sha")
+        self.assertEqual(rc, 2, out)
+
+    def test_a_delta_of_only_tests_and_top_level_docs_is_ready(self):
+        reviewed = "b" * 40
+        rc, out = self.run_it("--reviewed-sha", reviewed, compare=delta(
+            "skills/x/tests/test_a.py", ("tests/b_test.py", "added"), "pkg/c_test.go", "d.test.sh",
+            "web/e.test.tsx", "README.md", "CHANGELOG.md"))
+        self.assertEqual(rc, 0, out)
+        self.assertIn("delta bbbbbbb..aaaaaaa: 7 files, tests or docs only", out)
+        self.assertTrue(out.rstrip().endswith(
+            "READY (reviewed at bbbbbbb; later commits change only tests or docs)"), out)
+        self.assertIn("compare/" + reviewed + "..." + HEAD, self.log.read_text())
+
+    def test_a_delta_with_any_other_change_keeps_the_review(self):
+        reviewed = "b" * 40
+        cases = {
+            "code": delta("tests/test_a.py", "bin/tool.sh"),
+            "helper": delta("tests/lib.sh"), "runner": delta("tests/run.py"), "fake": delta("tests/fakes.py"),
+            "skill": delta("SKILL.md"), "docs": delta("docs/guide.md"), "nested readme": delta("sub/README.md"),
+            "jsonl": delta("tests/cases.jsonl"),
+            "removed test": delta(("tests/test_a.py", "removed")),
+            "renamed test": delta(("tests/test_b.py", "renamed")),
+            "not ahead": delta("tests/test_a.py", status="diverged"),
+            "none": delta(),
+            "300 files": delta(*[f"tests/test_{i}.py" for i in range(300)]),
+            "template test": delta("skills/x/templates/test_a.py"),
+            "fixture test": delta("tests/fixtures/b_test.py"),
+        }
+        for name, cmp in cases.items():
+            rc, out = self.run_it("--reviewed-sha", reviewed, compare=cmp)
+            self.assertEqual(rc, 1, (name, out))
+            self.assertIn(f"NOT READY: the head is not the reviewed {reviewed}", out)
+        rc, out = self.run_it("--reviewed-sha", reviewed, compare=delta(*[f"tests/test_{i}.py" for i in range(299)]))
+        self.assertEqual(rc, 0, out)
+
+    def test_an_exempt_delta_still_needs_green_checks(self):
+        rc, out = self.run_it("--reviewed-sha", "b" * 40, compare=delta("tests/test_a.py"),
+                              required=checks(("ci", "fail")))
+        self.assertEqual(rc, 1, out)
+        self.assertNotIn("READY (reviewed", out)
+
+    def test_a_compare_failure_is_an_error_not_a_verdict(self):
+        rc, out = self.run_it("--reviewed-sha", "b" * 40, compare_fail="1")
+        self.assertEqual(rc, 2, out)
+        self.assertIn("compare", out)
+        rc, out = self.run_it("--reviewed-sha", "b" * 40, compare=delta("tests/test_a.py"))
+        self.assertEqual(rc, 0, out)
+        (self.dir / "log").write_text("")
+        # A reply that is not the compare's JSON is an error too.
+        rc, out = self.run_it("--reviewed-sha", "b" * 40, compare="not json")
         self.assertEqual(rc, 2, out)
 
     def test_a_branch_that_requires_none_has_every_check_read(self):

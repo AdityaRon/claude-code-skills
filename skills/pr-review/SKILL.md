@@ -150,8 +150,14 @@ description: How to write, return or delegate a PR review, answer review comment
   green or each red one explained in the handoff: run
   `bash ~/.claude/skills/pr-review/bin/ready-check.sh <PR> --reviewed-sha <sha>`,
   without `--reviewed-sha` only when the diff's kind skipped the review.
-  A commit after the review, a fix for one of its findings included, gets
-  a delegated review of the commits since.
+  When later commits change only test files or the top-level README or
+  CHANGELOG, ready-check says so and no review is needed; in a repo with
+  `tests/run.py`, run `run.py --mutate <each changed test file>` and put
+  the result in the handoff (a path rule cannot see an assertion deleted
+  inside a modified test). Otherwise delegate one review of
+  `<reviewed>..head`, giving the reviewer the numbered findings to mark
+  fixed, not fixed, or new; after two such rounds on one PR, stop and
+  hand it to the user with the open findings.
 - Then reread the diff yourself for: a guarantee the change states (prompt,
   docstring, comment, PR body) that some branch breaks; a round trip that
   can lose values; prose and code that disagree; an input the change makes
