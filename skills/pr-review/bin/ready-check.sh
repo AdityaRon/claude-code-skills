@@ -3,15 +3,16 @@
 # Required checks green (pass or skipping; all reported checks when the branch
 # requires none) and, with --reviewed-sha, the head is that sha, or later commits
 # change only test files or the top-level README/CHANGELOG.
-# --mark runs `gh pr ready` on READY, in the run that compared the head. Without
-# --reviewed-sha it marks only a PR whose whole diff is tests or docs, or with
-# --skip-kind comments|generated|pin, a claim it logs. --before-ci marks a draft
-# whose CI has reported nothing (CI that runs only once a PR is ready).
+# --mark runs `gh pr ready` on READY, on a draft only, and back to draft if the
+# head moved as it marked. With no --reviewed-sha it marks only a diff of added
+# test lines, the top-level README/CHANGELOG or docs/ Markdown (no instruction
+# file), or a --skip-kind comments|generated|pin claim, logged. --before-ci lets
+# a draft's unreported checks wait until after the mark.
 # Exit 0 ready (and marked, with --mark); 1 not ready, or no checks reported yet;
 # 2 a usage or gh error.
 set -u
 
-usage() { sed -n '2,4p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; }
 
 PR="" SHA="" MARK=0 KIND="" BEFORE_CI=0
 SHORT_SHA='^[0-9a-f]{7,64}$' FULL_SHA='^[0-9a-f]{40,64}$'
@@ -41,6 +42,9 @@ esac
 if [[ $MARK -eq 0 && ( -n "$KIND" || $BEFORE_CI -eq 1 ) ]]; then
   echo "ready-check: --skip-kind and --before-ci go with --mark"; exit 2
 fi
+if [[ -n "$KIND" && -n "$SHA" ]]; then
+  echo "ready-check: --skip-kind is for no review: with --reviewed-sha, leave it out"; exit 2
+fi
 
 RC=0
 HEAD=$(gh pr view "$PR" --json headRefOid --jq .headRefOid 2>&1)
@@ -48,6 +52,11 @@ if ! [[ "$HEAD" =~ $FULL_SHA ]]; then
   echo "ready-check: gh pr view $PR gave no head sha: $HEAD"; exit 2
 fi
 echo "head: $HEAD"
+DRAFT=""
+if [[ $MARK -eq 1 ]]; then
+  DRAFT=$(gh pr view "$PR" --json isDraft --jq .isDraft 2>&1)
+  [[ "$DRAFT" == true || "$DRAFT" == false ]] || { echo "ready-check: gh pr view $PR gave no draft state: $DRAFT"; exit 2; }
+fi
 # A head past the reviewed sha is exempt from a fresh review only when every later
 # change adds or edits a test file, or the top-level README.md or CHANGELOG.md.
 # GitHub's compare lists 300 files a page, so 300 or more may be cut short: not exempt.
@@ -55,19 +64,24 @@ echo "head: $HEAD"
 # A removed or renamed file is not exempt; nor is a helper such as tests/lib.sh,
 # nor a name with a control character (jq's $ matches before a final newline).
 # With $whole (a PR's diff from its base, for --mark with no review), a branch the
-# base moved past is read too, and Markdown under docs/ counts as docs.
+# base moved past is read too; Markdown under docs/ counts as docs unless it is an
+# instruction file or sits in a hidden or prompt directory; a test file takes no
+# line out (a deleted case is not a test added).
 DELTA_JQ='(.status == "ahead" or ($whole and .status == "diverged")) and (.files | type) == "array" and (.files | length) >= 1 and (.files | length) < 300
   and all(.files[]; (.status == "added" or .status == "modified") and (.filename as $f
     | ($f | split("/")) as $p | ($p | last) as $b
     | ($f | explode | all(. >= 32))
       and (($f == "README.md" or $f == "CHANGELOG.md")
-        or ($whole and $p[0] == "docs" and ($b | test("\\.md$")))
+        or ($whole and $p[0] == "docs" and ($b | test("\\.md$"))
+            and (["skill.md", "claude.md", "agents.md", "gemini.md"] | any(. == ($b | ascii_downcase)) | not)
+            and ($p[:-1] | any(startswith(".") or . == "prompts" or . == "rules" or . == "skills" or . == "agents" or . == "commands") | not))
         or (($p[:-1] | any(. == "templates" or . == "fixtures") | not)
-            and ($b | test("^test_.*\\.py$|_test\\.py$|\\.test\\.sh$|_test\\.go$|\\.test\\.(js|ts|tsx)$"))))))'
+            and ($b | test("^test_.*\\.py$|_test\\.py$|\\.test\\.sh$|_test\\.go$|\\.test\\.(js|ts|tsx)$"))
+            and (($whole | not) or .deletions == 0)))))'
 EXEMPT=0
 # --mark with no review: the PR's whole diff, from its base, must be what the
 # skill lets skip one (tests, the top-level README/CHANGELOG, Markdown under
-# docs/), or carry a --skip-kind claim. A prompt such as SKILL.md is code.
+# docs/, no instruction file), or carry a --skip-kind claim. A prompt is code.
 BASIS=""
 if [[ $MARK -eq 1 && -n "$SHA" ]]; then
   BASIS="reviewed:${SHA:0:12}"
@@ -84,7 +98,7 @@ elif [[ $MARK -eq 1 ]]; then
   if [[ "$V" == yes\ * ]]; then
     BASIS="skip:tests-docs"; echo "diff from $BASE: ${V#yes } files, tests or docs only (no review)"
   else
-    echo "NOT READY: --mark with no --reviewed-sha, and the diff from $BASE is not tests or docs only: delegate a review, then pass --reviewed-sha (or --skip-kind for comments, generated or a pin)"
+    echo "NOT READY: --mark with no --reviewed-sha, and the diff from $BASE is not tests or docs only: delegate a review, then pass --reviewed-sha"
     RC=1
   fi
 fi
@@ -134,13 +148,11 @@ fi
 # only once it is ready. A draft is said, with the flag that would mark it.
 NOCHECKS=0
 no_checks() {
-  local draft=""
-  [[ $MARK -eq 1 ]] && draft=$(gh pr view "$PR" --json isDraft --jq .isDraft 2>/dev/null)
-  if [[ $BEFORE_CI -eq 1 && "$draft" == true ]]; then
+  if [[ $BEFORE_CI -eq 1 && "$DRAFT" == true ]]; then
     echo "no checks reported on this draft: --before-ci marks it, and CI runs from the mark"; NOCHECKS=1; return
   fi
   echo "NOT READY: no checks reported on this head: CI has not started, or runs none"
-  [[ "$draft" == true ]] && echo "(a draft: if its CI runs only once it is ready, --mark --before-ci marks it)"
+  [[ "$DRAFT" == true ]] && echo "(a draft: if its CI runs only once it is ready, --mark --before-ci marks it)"
   exit 1
 }
 SCOPE=required
@@ -158,7 +170,7 @@ if ! LIST=$(checks --required); then
     *) echo "ready-check: gh pr checks $PR --required failed: $LIST"; exit 2 ;;
   esac
 fi
-N=0 BAD="" MISSING=0
+N=0 BAD="" MISSING=0 LATE=$NOCHECKS
 if [[ $NOCHECKS -eq 0 ]]; then
   N=$(printf '%s' "$LIST" | jq 'length')
   [[ "$N" -eq 0 ]] && no_checks
@@ -173,7 +185,12 @@ if [[ $NOCHECKS -eq 0 ]]; then
   while IFS= read -r n; do
     [[ -z "$n" ]] && continue
     if ! printf '%s\n' "$HAVE" | grep -Fxq -- "$n"; then
-      echo "NOT READY: $n is required and has not reported on this head"; MISSING=$((MISSING + 1)); RC=1
+      MISSING=$((MISSING + 1))
+      if [[ $BEFORE_CI -eq 1 && "$DRAFT" == true ]]; then
+        echo "$n is required and has not reported on this draft: --before-ci leaves it for after the mark"; LATE=1
+      else
+        echo "NOT READY: $n is required and has not reported on this head"; RC=1
+      fi
     fi
   done <<< "$WANT"
 fi
@@ -196,15 +213,29 @@ elif [[ $RC -eq 0 ]]; then
   echo "READY (checks only: no --reviewed-sha, so the head was not compared with a review)"
 fi
 # The mark, in the run that compared the head; one line a mark, to count them by.
-if [[ $RC -eq 0 && $MARK -eq 1 ]]; then
+# gh has no mark-at-this-sha: a push as it marks is caught by reading the head
+# again, and the PR goes back to draft.
+if [[ $RC -eq 0 && $MARK -eq 1 && "$DRAFT" != true ]]; then
+  echo "already ready for review: nothing marked"
+elif [[ $RC -eq 0 && $MARK -eq 1 ]]; then
   if ! OUT=$(gh pr ready "$PR" 2>&1); then
     echo "ready-check: gh pr ready $PR failed: $OUT"; exit 2
   fi
+  NOW=$(gh pr view "$PR" --json headRefOid --jq .headRefOid 2>&1)
+  if [[ "$NOW" != "$HEAD" ]]; then
+    echo "NOT READY: the head moved to $NOW as it was marked"
+    if OUT=$(gh pr ready "$PR" --undo 2>&1); then echo "back to draft: run it again"
+    else echo "and gh could not put it back to draft ($OUT): run gh pr ready $PR --undo"; fi
+    exit 1
+  fi
+  LATE_NOTE=""
+  [[ $LATE -eq 1 ]] && LATE_NOTE=", before CI: the handoff owes CI's result at this head"
   URL=$(gh pr view "$PR" --json url --jq .url 2>/dev/null)
   LOG="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/logs/pr-ready.log"
-  mkdir -p "$(dirname "$LOG")" 2>/dev/null
-  printf '%s\t%s\t%s\t%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${URL:-$PR}" "$HEAD" \
-    "$BASIS$([[ $NOCHECKS -eq 1 ]] && echo ',before-ci')" >> "$LOG" 2>/dev/null
-  echo "MARKED READY ($BASIS$([[ $NOCHECKS -eq 1 ]] && echo ', before CI'))"
+  if ! { mkdir -p "$(dirname "$LOG")" && printf '%s\t%s\t%s\t%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${URL:-$PR}" \
+      "$HEAD" "$BASIS$([[ $LATE -eq 1 ]] && echo ',before-ci')" >> "$LOG"; } 2>/dev/null; then
+    LATE_NOTE="$LATE_NOTE; not logged: $LOG could not be written"
+  fi
+  echo "MARKED READY ($BASIS$LATE_NOTE)"
 fi
 exit "$RC"

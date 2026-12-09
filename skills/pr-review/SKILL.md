@@ -151,10 +151,13 @@ description: How to write, return or delegate a PR review, answer review comment
   green or each red one explained in the handoff. Mark with
   `bash ~/.claude/skills/pr-review/bin/ready-check.sh <PR> --reviewed-sha <sha> --mark`:
   it runs `gh pr ready` itself on READY. Never run `gh pr ready` yourself,
-  nor from a loop that waits for CI; the harness denies it. Without
-  `--reviewed-sha`, `--mark` marks only a diff of tests or docs;
+  nor from a loop that waits for CI (the harness's pr-guard denies it where
+  installed). Without `--reviewed-sha`, `--mark` marks only added test
+  lines, the top-level README/CHANGELOG and Markdown under `docs/` (no
+  instruction file); other docs-only diffs get the review.
   `--skip-kind comments|generated|pin` claims another skip kind, and is
-  logged. `--before-ci` marks a draft whose CI runs only once it is ready.
+  logged. `--before-ci` lets a draft's checks that run only once it is
+  ready wait until after the mark; the handoff then owes their result.
   Re-requesting a review of a PR already ready: ready-check without `--mark`.
   A commit after the review, a fix included, gets a delegated review of
   the commits since, unless ready-check finds only tests or top-level
