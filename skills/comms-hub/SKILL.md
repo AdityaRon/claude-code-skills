@@ -520,7 +520,7 @@ whole context.
    A tick that found
    nothing new anywhere, and holds and schedules nothing, reports one line.
    On the window's first tick (`scan: full (the window's first)`), also
-   `python3 ~/.claude/spend-report.py --since 24h --tick-prompt "comms-hub tick" --max-ticks 40 --max-rewrites 10 --top 3 --rewrite-hint "set session.compact_window to the window hub.py config names, then restart with hub.py launch"`
+   `python3 ~/.claude/spend-report.py --since 24h --tick-prompt "comms-hub tick" --max-ticks 40 --max-rewrites 10 --top 3 --rewrite-hint "ticks found the cache cold: on usage credits or an API key the session caches for 5 minutes, so set promptCacheTtl to 1h (Claude Code 2.1.242+); and check hub.py trigger for ticks over an hour apart"`
    and put every ALERT line in the report: what the ticks and their
    reviewers cost since yesterday. The limit is a day well above normal: 20
    ticks a day at the $1.36 to $1.42 a tick measured on 2026-10-28 and 10-29
