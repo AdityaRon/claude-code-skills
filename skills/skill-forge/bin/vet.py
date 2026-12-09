@@ -112,7 +112,7 @@ _ENV = r"(?:" + _PATH + r")?env(?:[ \t]+(?:-[\w-]+|\w+=[^\s|;&<>]*)){0,6}[ \t]+"
 # forms are left out: a shell's -c or a script argument, an interpreter's -c, -m,
 # -e, -r or -p or a script argument.
 _SHELL = (_Q + r"(?:" + _PATH + r")?(?:(?:ba|z|k|da|fi)?sh|\$\{?SHELL\}?)" + _Q + r"(?![\w-])"
-          r"(?:[ \t]+(?:-(?![A-Za-z]*c)[A-Za-z]+|--(?:norc|noprofile|posix|login|restricted|verbose|noediting)\b|[-+]o[ \t]+\w+)){0,8}"
+          r"(?:[ \t]+(?:[-+](?![A-Za-z]*c)[A-Za-z]+|--(?:norc|noprofile|posix|login|restricted|verbose|noediting)\b|[-+](?![A-Za-z]*c)[A-Za-z]*[oO][ \t]+\w+)){0,8}"
           r"(?:[ \t]+-s\b[^\n]*|[ \t]+--?(?=[ \t]|$)[^\n]*|[ \t]+/dev/(?:stdin|fd/0)\b[^\n]*|" + _END + r")")
 _INTERP = (_Q + r"(?:" + _PATH + r")?(?:python[\d.]*|perl|ruby|node|php)" + _Q + r"(?![\w-])"
            r"(?:[ \t]+-(?![A-Za-z]*[cmerp])[A-Za-z]+)*"
@@ -125,7 +125,9 @@ PIPE_TO_SHELL = re.compile(
 # An option, with its value if it takes one (`-w 0`, `--wrap=0`); a value never starts with -.
 _OPT = r"(?:-[\w-]+(?:=[^\s|;&<>]*)?(?:[ \t]+(?![-|;&<>])[^\s|;&<>]+(?=[ \t]))?)"
 # base64 with -d (alone or in a cluster: -di, -id, -D) or --decode among its options, in any order.
-_DECODE_CMD = r"\bbase64(?:[ \t]+" + _OPT + r"){0,6}?[ \t]+(?:-[A-Za-z]*[dD][A-Za-z]*|--decode)\b"
+# The cluster is one letter run checked by a lookahead: -[A-Za-z]*[dD][A-Za-z]*\b took quadratic time on
+# `-ddd...d1` (6.8 s on a 32 KB line), since each split of the run was tried again when \b failed.
+_DECODE_CMD = r"\bbase64(?:[ \t]+" + _OPT + r"){0,6}?[ \t]+(?:-(?=[A-Za-z]*[dD])[A-Za-z]+|--decode)\b"
 DECODE_TEXT = re.compile(
     _DECODE_CMD + _GAP + _PIPE + _RUNS_STDIN
     + r"|\b(?:eval|(?:ba|z|k)?sh\s+-c)\s+[\"']?\$\([^)\n]{0,300}" + _DECODE_CMD
@@ -637,7 +639,9 @@ def encoded_blob(f: File):
 
 
 def frontmatter(f: File):
-    m = FRONTMATTER.match(f.text)
+    # After a byte order mark too: whether Claude Code's loader skips one is not known here, and reading
+    # through it can only add findings (a grant the loader would not see is reported anyway).
+    m = FRONTMATTER.match(f.text, 1 if f.text.startswith("\ufeff") else 0)
     return m.group(1).split("\n") if m else []
 
 

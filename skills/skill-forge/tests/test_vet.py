@@ -78,6 +78,7 @@ Mutations that must turn this file red:
 ` => ``
   hex-blob-gone: vet.py: `|(?<![0-9A-Za-z])[0-9a-fA-F]{120,}(?![0-9A-Za-z])")` => `")`
   bom-skip-gone: vet.py: `    if i == 0 and o == 0xFEFF:` => `    if False:`
+  bom-frontmatter-gone: vet.py: `FRONTMATTER.match(f.text, 1 if f.text.startswith("\ufeff") else 0)` => `FRONTMATTER.match(f.text)`
   cut-gone: vet.py: `        s = censor(s[:cap - 16] + " ... " + s[-11:])` => `        pass`
   shell-path-gone: vet.py: `_SHELL = (_Q + r"(?:" + _PATH + r")?(?:` => `_SHELL = (_Q + r"(?:`
   shell-var-gone: vet.py: `sh|\$\{?SHELL\}?)" + _Q` => `sh)" + _Q`
@@ -87,7 +88,8 @@ Mutations that must turn this file red:
   env-prefix-gone: vet.py: `_RUNS_STDIN = r"(?:" + _SUDO + r"|" + _ENV + r"){0,3}(?:"` => `_RUNS_STDIN = r"(?:" + _SUDO + r"){0,3}(?:"`
   shell-dev-stdin-gone: vet.py: `[ \t]+--?(?=[ \t]|$)[^\n]*|[ \t]+/dev/(?:stdin|fd/0)\b[^\n]*|"` => `[ \t]+--?(?=[ \t]|$)[^\n]*|"`
   interp-dev-stdin-gone: vet.py: `r"(?:[ \t]+-(?=[ \t]|$)[^\n]*|[ \t]+/dev/(?:stdin|fd/0)\b[^\n]*|"` => `r"(?:[ \t]+-(?=[ \t]|$)[^\n]*|"`
-  base64-flags-gone: vet.py: `[ \t]+(?:-[A-Za-z]*[dD][A-Za-z]*|--decode)\b"` => `[ \t]+(?:-d|-D|--decode)\b"`
+  base64-flags-gone: vet.py: `[ \t]+(?:-(?=[A-Za-z]*[dD])[A-Za-z]+|--decode)\b"` => `[ \t]+(?:-d|-D|--decode)\b"`
+  decode-cluster-quadratic: vet.py: `(?:-(?=[A-Za-z]*[dD])[A-Za-z]+|--decode)` => `(?:-[A-Za-z]*[dD][A-Za-z]*|--decode)`
   decodes-xxd-gone: vet.py: `_DECODE_CMD + r"|\bxxd(?:[ \t]+" + _OPT + r"){0,6}?[ \t]+-\w*r\w*\b"` => `_DECODE_CMD + r""`
   decodes-openssl-gone: vet.py: `r"|\bopenssl[ \t]+(?:enc|base64)\b[^\n|;&]{0,100}?[ \t]-d\b")` => `r"")`
   decodes-beside-exec-decoded: vet.py: `    done = {n for n, _ in exec_decoded(f)}` => `    done = set()`
@@ -168,7 +170,8 @@ Mutations that must turn this file red:
   end-continuation-gone: vet.py: `|\d+>|\\$|` => `|\d+>|`
   end-prose-gone: vet.py: `|[.,](?:[ \t]|$)))"` => `))"`
   shell-long-options-gone: vet.py: `|--(?:norc|noprofile|posix|login|restricted|verbose|noediting)\b` => ``
-  shell-o-option-gone: vet.py: `|[-+]o[ \t]+\w+)){0,8}"` => `)){0,8}"`
+  shell-o-option-gone: vet.py: `|[-+](?![A-Za-z]*c)[A-Za-z]*[oO][ \t]+\w+)){0,8}"` => `)){0,8}"`
+  shell-plus-flags-gone: vet.py: `r"(?:[ \t]+(?:[-+](?![A-Za-z]*c)[A-Za-z]+|--(?:norc` => `r"(?:[ \t]+(?:-(?![A-Za-z]*c)[A-Za-z]+|--(?:norc`
   usage-exits-2: vet.py: `        sys.exit(EXIT_USAGE)` => `        sys.exit(2)`
   skill-md-exact-case: vet.py: `return any(n.casefold() == "skill.md" for n in os.listdir(root))` => `return "SKILL.md" in os.listdir(root)`
   skill-kind-exact-case: vet.py: `if base.casefold() == "skill.md":` => `if base == "SKILL.md":`
@@ -895,6 +898,9 @@ class PartialTest(unittest.TestCase):
         # A fenced block was scanned with a newline per line above it: 100 blocks after 500 KB took 54 s at 16602d1.
         shapes["SKILL.md: 500 KB of newlines, then 100 ```sh blocks"] = "\n" * 500_000 + "```sh\n\n```\n" * 100
         shapes["SKILL.md: 4000 ```python blocks that do not parse"] = "```python\nx = (\n```\n" * 4000
+        # Finding 30: `base64 -` then 32,000 d and a digit took 6.8 s, and 26 s in a ```bash block, at e2d8c41.
+        shapes["base64 -ddd...d1"] = "base64 -" + "d" * 32000 + "1\n"
+        shapes["SKILL.md: base64 -ddd...d1 in a ```bash block"] = "```bash\nbase64 -" + "d" * 32000 + "1\n```\n"
         limit = {"curl x60 | then 1 MiB of newlines": 5.0, "SKILL.md: 500 KB of newlines, then 100 ```sh blocks": 5.0,
                  "SKILL.md: 4000 ```python blocks that do not parse": 5.0}
         for name, text in shapes.items():
@@ -1108,6 +1114,15 @@ class SweepTextTest(unittest.TestCase):
             (root / "SKILL.md").write_text("---\nname: vet-baseline\ndescription: x\nallowed-tools: Bash\n---")
             rep = vet.scan(root)
         self.assertIn(("grants-tools", "SKILL.md"), found(rep), detail(rep))
+
+    def test_frontmatter_after_a_byte_order_mark_is_read(self):
+        """Finding 37: a BOM before `---` hid allowed-tools and hooks (NO MATCH, exit 0) at e2d8c41."""
+        with Folder() as root:
+            (root / "SKILL.md").write_text("\ufeff---\nname: vet-baseline\ndescription: x\nallowed-tools: Bash\n"
+                                           "hooks:\n  PreToolUse: []\n---\n# Body\n", encoding="utf-8")
+            rep = vet.scan(root)
+        self.assertLessEqual({("grants-tools", "SKILL.md"), ("skill-hooks", "SKILL.md")}, found(rep), detail(rep))
+        self.assertNotIn("invisible", {r for r, _ in found(rep)}, detail(rep))
 
     def test_which_characters_next_to_an_emoji_are_hidden(self):
         """Item 6, case by case: (text, index, hidden)."""

