@@ -151,9 +151,10 @@ Mutations that must turn this file red:
   git-file-read: vet.py: `if kind == "file" and e.name.lower() == ".git":` => `if False:`
   fenced-blocks-unread: vet.py: `if "md" in f.kinds and not f.binary:` => `if False:`
   block-ast-unparsed: vet.py: `block.tree = parse(block.text)` => `block.tree = None`
-  block-lines-shifted: vet.py: `text="\n" * at + body` => `text=body`
+  block-lines-shifted: vet.py: `run(rule, block, shift=at)` => `run(rule, block)`
   block-info-case: vet.py: `kind = BLOCK_KIND.get(m.group(3).lower())` => `kind = BLOCK_KIND.get(m.group(3))`
-  block-unparsed-unlisted: vet.py: `notes.append(f"a python block at line {at} does not parse as Python 3; only its text rules ran")` => `pass`
+  block-unparsed-unlisted: vet.py: `unparsed.append(at)` => `pass`
+  block-unparsed-uncapped: vet.py: `", ".join(str(n) for n in unparsed[:10])` => `", ".join(str(n) for n in unparsed)`
   crlf-kept: vet.py: `f.text = f.text.replace("\r\n", "\n").replace("\r", "\n")` => `f.text = f.text`
   decode-options-first-only: vet.py: `_DECODE_CMD = r"\bbase64(?:[ \t]+" + _OPT + r"){0,6}?` => `_DECODE_CMD = r"\bbase64(?:[ \t]+" + _OPT + r"){0}?`
   option-values-gone: vet.py: `(?:[ \t]+(?![-|;&<>])[^\s|;&<>]+(?=[ \t]))?)"` => `)"`
@@ -414,6 +415,17 @@ class FormTest(unittest.TestCase):
                 else:
                     self.assertIn((rule, "SKILL.md", at), {(f.rule, f.path, f.line) for f in rep.findings}, detail(rep))
                     self.assertEqual(rep.verdict, "WARN")
+
+    def test_python_blocks_that_do_not_parse_give_one_note(self):
+        with Folder() as root:
+            md = root / "SKILL.md"
+            before = md.read_text() + "\n"
+            first = before.count("\n") + 1
+            md.write_text(before + "```python\nx = (\n```\n" * 12)
+            rep = vet.scan(root)
+        listed = ", ".join(str(first + 3 * i) for i in range(10))
+        self.assertEqual(rep.unscanned, [("SKILL.md", f"12 python blocks (at lines {listed}, ...) do not parse as Python 3; "
+                                                     "only their text rules ran")])
 
     def test_fenced_blocks_in_list_items_and_at_any_indent(self):
         """A block in a list item is indented past three columns, or opens on the marker's line;
@@ -877,10 +889,17 @@ class PartialTest(unittest.TestCase):
         # 1 MiB through every rule takes about 1 s here, linear; it took 22.6 s at fafc840, when the pipe's
         # whitespace was unbounded and each of 60 curls backtracked over all of it.
         shapes["curl x60 | then 1 MiB of newlines"] = "curl " * 60 + "|" + "\n" * vet.MAX_BYTES
-        limit = {"curl x60 | then 1 MiB of newlines": 5.0}
+        # A fenced block was scanned with a newline per line above it: 100 blocks after 500 KB took 54 s at 16602d1.
+        shapes["SKILL.md: 500 KB of newlines, then 100 ```sh blocks"] = "\n" * 500_000 + "```sh\n\n```\n" * 100
+        shapes["SKILL.md: 4000 ```python blocks that do not parse"] = "```python\nx = (\n```\n" * 4000
+        limit = {"curl x60 | then 1 MiB of newlines": 5.0, "SKILL.md: 500 KB of newlines, then 100 ```sh blocks": 5.0,
+                 "SKILL.md: 4000 ```python blocks that do not parse": 5.0}
         for name, text in shapes.items():
             with Folder() as root:
-                (root / "bin" / "long.sh").write_text(text)
+                if name.startswith("SKILL.md"):
+                    (root / "SKILL.md").write_text((root / "SKILL.md").read_text() + text)
+                else:
+                    (root / "bin" / "long.sh").write_text(text)
                 start = time.monotonic()
                 vet.scan(root)
                 slow[name] = round(time.monotonic() - start, 2)

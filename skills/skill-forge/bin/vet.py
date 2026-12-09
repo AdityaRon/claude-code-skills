@@ -937,10 +937,10 @@ def scan(root: str) -> Report:
     root = os.path.abspath(root)
     findings, unscanned, hosts, scanned = [], [], {}, 0
 
-    def run(rule: Rule, f: File):
+    def run(rule: Rule, f: File, shift: int = 0):
         hits = matches(rule.find)(f) if isinstance(rule.find, re.Pattern) else rule.find(f)
         for line, tok in hits:
-            findings.append(Finding(rule.id, rule.severity, f.rel, line, token(rule, tok)))
+            findings.append(Finding(rule.id, rule.severity, f.rel, line + shift, token(rule, tok)))
 
     for f in walk(root, unscanned):
         for rule in RULES:
@@ -964,15 +964,21 @@ def scan(root: str) -> Report:
             if f.kinds & set(rule.kinds):
                 run(rule, f)
         if "md" in f.kinds and not f.binary:   # a ```bash or ```python block: also code of that kind
-            for kind, at, body in code_blocks(f.text):
-                block = File(root, f.rel, "file", text="\n" * at + body, kinds=frozenset({kind}))
+            unparsed = []
+            for kind, at, body in code_blocks(f.text):   # the body alone, its findings moved down to the file's lines
+                block = File(root, f.rel, "file", text=body, kinds=frozenset({kind}))
                 if kind == "py":
                     block.tree = parse(block.text)
                     if block.tree is None:
-                        notes.append(f"a python block at line {at} does not parse as Python 3; only its text rules ran")
+                        unparsed.append(at)
                 for rule in RULES:
                     if kind in rule.kinds:
-                        run(rule, block)
+                        run(rule, block, shift=at)
+            if len(unparsed) == 1:
+                notes.append(f"a python block at line {unparsed[0]} does not parse as Python 3; only its text rules ran")
+            elif unparsed:
+                listed = ", ".join(str(n) for n in unparsed[:10]) + (", ..." if len(unparsed) > 10 else "")
+                notes.append(f"{len(unparsed)} python blocks (at lines {listed}) do not parse as Python 3; only their text rules ran")
         if any(x.rule in ("network", "send-secret", "pipe-to-shell") for x in findings[before:]):
             named = list(dict.fromkeys(m.group(1).rstrip(".").lower() for m in HOST.finditer(f.text)))
             if named:
