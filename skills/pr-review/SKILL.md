@@ -150,8 +150,9 @@ description: How to write, return or delegate a PR review, answer review comment
   green or each red one explained in the handoff: run
   `bash ~/.claude/skills/pr-review/bin/ready-check.sh <PR> --reviewed-sha <sha>`,
   without `--reviewed-sha` only when the diff's kind skipped the review.
-  A commit after the review, a fix for one of its findings included, gets
-  a delegated review of the commits since.
+  A commit after the review, a fix included, gets a delegated review of
+  the commits since, unless ready-check finds only tests or top-level
+  docs changed; then the handoff gives each changed test's mutation run.
 - Then reread the diff yourself for: a guarantee the change states (prompt,
   docstring, comment, PR body) that some branch breaks; a round trip that
   can lose values; prose and code that disagree; an input the change makes

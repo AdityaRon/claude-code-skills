@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # ready-check.sh PR [--reviewed-sha SHA] [--repo OWNER/REPO]
 # Required checks green (pass or skipping; all reported checks when the branch
-# requires none) and, with --reviewed-sha, the head is that sha.
+# requires none) and, with --reviewed-sha, the head is that sha, or later commits
+# change only test files or the top-level README/CHANGELOG.
 # Exit 0 ready; 1 not ready, or no checks reported yet; 2 a usage or gh error.
 set -u
 
@@ -32,9 +33,34 @@ if ! [[ "$HEAD" =~ $FULL_SHA ]]; then
   echo "ready-check: gh pr view $PR gave no head sha: $HEAD"; exit 2
 fi
 echo "head: $HEAD"
+# A head past the reviewed sha is exempt from a fresh review only when every later
+# change adds or edits a test file, or the top-level README.md or CHANGELOG.md.
+# GitHub's compare lists 300 files a page, so 300 or more may be cut short: not exempt.
+# A test is exempt by basename, and not under a templates or fixtures directory.
+# A removed or renamed file is not exempt; nor is a helper such as tests/lib.sh,
+# nor a name with a control character (jq's $ matches before a final newline).
+DELTA_JQ='.status == "ahead" and (.files | type) == "array" and (.files | length) >= 1 and (.files | length) < 300
+  and all(.files[]; (.status == "added" or .status == "modified") and (.filename as $f
+    | ($f | split("/")) as $p | ($p | last) as $b
+    | ($f | explode | all(. >= 32))
+      and (($f == "README.md" or $f == "CHANGELOG.md")
+        or (($p[:-1] | any(. == "templates" or . == "fixtures") | not)
+            and ($b | test("^test_.*\\.py$|_test\\.py$|\\.test\\.sh$|_test\\.go$|\\.test\\.(js|ts|tsx)$"))))))'
+EXEMPT=0
 if [[ -n "$SHA" && "$HEAD" != "$SHA"* ]]; then
-  echo "NOT READY: the head is not the reviewed $SHA: delegate a review of $SHA..$HEAD"
-  RC=1
+  if ! CMP=$(gh api "repos/{owner}/{repo}/compare/$SHA...$HEAD" 2>&1); then
+    echo "ready-check: gh api compare $SHA...$HEAD failed: $CMP"; exit 2
+  fi
+  if ! V=$(printf '%s' "$CMP" | jq -r "if $DELTA_JQ then \"yes \\(.files | length)\" else \"no\" end" 2>&1); then
+    echo "ready-check: could not read the compare of $SHA...$HEAD: $V"; exit 2
+  fi
+  if [[ "$V" == yes\ * ]]; then
+    EXEMPT=1
+    echo "delta ${SHA:0:7}..${HEAD:0:7}: ${V#yes } files, tests or docs only"
+  else
+    echo "NOT READY: the head is not the reviewed $SHA: delegate a review of $SHA..$HEAD"
+    RC=1
+  fi
 fi
 
 # The JSON when gh printed an array, whatever its exit status (it exits non-zero
@@ -100,7 +126,9 @@ if [[ "$AFTER" != "$HEAD" ]]; then
   echo "NOT READY: the head moved to $AFTER while this ran: run it again"; RC=1
 fi
 echo "checks: $N read, $SCOPE; $(printf '%s\n' "$BAD" | grep -c . | tr -d ' ') not green, $MISSING required not reported"
-if [[ $RC -eq 0 && -n "$SHA" ]]; then
+if [[ $RC -eq 0 && $EXEMPT -eq 1 ]]; then
+  echo "READY (reviewed at ${SHA:0:7}; later commits change only tests or docs: give each changed test's mutation run in the handoff)"
+elif [[ $RC -eq 0 && -n "$SHA" ]]; then
   echo "READY"
 elif [[ $RC -eq 0 ]]; then
   echo "READY (checks only: no --reviewed-sha, so the head was not compared with a review)"
