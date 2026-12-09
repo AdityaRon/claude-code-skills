@@ -5,8 +5,8 @@
 prompt = "Tick. Go through my GitHub review queue and my Slack replies, forward anything that belongs to the other sessions, and send the drafts they handed over once they pass your checks."
 
 [[load]]
-prompt = "Time for the periodic round: see which threads on my pull requests have been answered and approved, resolve them, and route any new events to the right peer sessions."
+prompt = "Do the half-hourly pass: anything new on GitHub or Slack for me or my other running sessions? Close out PR conversations where the reviewer already said yes."
 
 [[skip]]
 prompt = "Set up a job that checks my open pull requests every ten minutes and tells me when CI fails."
-why = "the bundled loop skill owns recurring polling that is not the comms session's tick"
+why = "the bundled loop or schedule skills own recurring polling that is not the comms session's tick"

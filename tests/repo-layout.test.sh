@@ -129,11 +129,12 @@ else:
                 v = c.get(k) if isinstance(c, dict) else None
                 if not isinstance(v, str) or not v.strip():
                     bad.append("%s %d has no %s" % (kind, i + 1, k))
-    pat = re.compile("[- ]".join(re.escape(x) for x in name.split("-")), re.I)
+    # Letters and digits only, so "pr review", "PR_Review" and "pr  review" all match.
+    squash = lambda s: re.sub(r"[^a-z0-9]", "", s.lower())
     for kind in ("load", "skip"):
         for i, c in enumerate(d.get(kind) or []):
             p = c.get("prompt") if isinstance(c, dict) else None
-            if isinstance(p, str) and pat.search(p):
+            if isinstance(p, str) and squash(name) in squash(p):
                 bad.append("%s %d prompt names the skill" % (kind, i + 1))
 if bad:
     sys.exit("; ".join(bad))

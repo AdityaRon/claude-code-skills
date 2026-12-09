@@ -19,7 +19,7 @@ a `why` naming the owner (a near-miss it should not load for), or a top-level
 `exempt = "<reason>"` for a skill whose trigger is session state. A prompt never
 names the skill. `tests/repo-layout.test.sh` checks the format; `install.sh`
 does not install the file. The harness repo's `skill-triggers` workflow runs the
-cases weekly with `claude -p` against the pinned skills. A red means a
-description stopped loading its skill on a cold prompt (or loads it on a
-near-miss). A green is weak evidence: the clean HOME it runs in lacks a real
+cases with `claude -p` against the pinned skills, weekly once a baseline is in.
+A red means a description stopped loading its skill on a cold prompt (or loads
+it on a near-miss). A green is weak evidence: the clean HOME it runs in lacks a real
 session's rules, memory and other skills.

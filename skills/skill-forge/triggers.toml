@@ -1,6 +1,6 @@
 # Prompts a user would type. Never name the skill or its slash command.
 [[load]]
-prompt = "I just started at a new company. Help me find the questions I keep having to answer by hand, and which systems answer them, so I can automate the repeat ones."
+prompt = "First week at a new job. Which on-call questions do people here keep asking, and could we turn the common ones into something Claude runs for us?"
 
 [[load]]
 prompt = "I want a reusable procedure for the question \"why is this nightly job slow\". Draft it for me and make sure it only reads, never writes."
