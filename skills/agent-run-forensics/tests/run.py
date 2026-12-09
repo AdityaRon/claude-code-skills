@@ -74,7 +74,8 @@ def run_file(root: Path, test_file: str) -> int:
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
     if root != SKILL:
         env["SKILL_MUTATION_COPY"] = "1"
-    p = subprocess.run([sys.executable, "-B", "-m", "unittest", test_file[:-3]], cwd=root / "tests",
+    # -f: a mutation is red at its first failing test, so the rest of the file need not run.
+    p = subprocess.run([sys.executable, "-B", "-m", "unittest", "-f", test_file[:-3]], cwd=root / "tests",
                        env=env, capture_output=True, text=True, timeout=600)
     return p.returncode
 
