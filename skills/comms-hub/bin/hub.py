@@ -534,16 +534,110 @@ def tick_transcript(root: Path, prompt: str = "comms-hub tick", days: int = 2) -
                     d = json.loads(line)
                 except (ValueError, RecursionError):   # a row too deep to parse skips itself
                     continue
-                if not isinstance(d, dict):
-                    continue
-                m = d.get("message")
-                c = m.get("content") if isinstance(m, dict) else None
-                if isinstance(c, list):
-                    c = " ".join(b["text"] for b in c
-                                 if isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str))
-                if d.get("type") == "user" and isinstance(c, str) and c.strip().startswith(prompt):
+                if tick_prompt_row(d, prompt):
                     return p
     return None
+
+
+def row_text(d: dict) -> str | None:
+    """A transcript row's message as text: a string, or its text blocks joined."""
+    m = d.get("message")
+    c = m.get("content") if isinstance(m, dict) else None
+    if isinstance(c, list):
+        c = " ".join(b["text"] for b in c
+                     if isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str))
+    return c if isinstance(c, str) else None
+
+
+def tick_prompt_row(d, prompt: str) -> bool:
+    """A user turn that starts with the tick prompt: not a tool result quoting it."""
+    if not isinstance(d, dict):
+        return False
+    c = row_text(d)
+    if d.get("type") == "user" and isinstance(c, str) and c.strip().startswith(prompt):
+        return True
+    return False
+
+
+# How much of a session transcript's end is searched for its newest tick prompt.
+# A turn writes request and attachment rows between its prompt and its reply: on
+# one machine (12-09) 497 of 1,445 string-content user rows (scheduled fires
+# too) had over 63 KiB before the next reply row, the most 1.2 MB. Only the
+# prompt row and what follows it parse.
+TAIL_BYTES = 8 * 1024 * 1024
+
+
+def _row(line: bytes):
+    """A transcript row parsed, else None: a row too deep or not JSON skips itself."""
+    try:
+        return json.loads(line)
+    except (ValueError, RecursionError):
+        return None
+
+
+def api_error_text(d: dict) -> str | None:
+    """The first line of a reply Claude Code wrote in the model's place after an
+    API error ("Login expired · Please run /login"), else None: any other row."""
+    if d.get("type") != "assistant" or not d.get("isApiErrorMessage"):
+        return None
+    text = (row_text(d) or "").strip().split("\n")[0].strip()
+    return text or str(d.get("error") or "an API error")
+
+
+def failed_tick(root: Path, after: dt.datetime, prompt: str = "comms-hub tick") -> tuple[dt.datetime, str] | None:
+    """(when, what Claude Code said) for a tick after `after` whose turn ended on
+    an API error reply, else None: each session transcript written since `after`
+    is asked for its newest tick in its last TAIL_BYTES, and the newest of those
+    that failed is said; a turn that wrote more after its prompt says nothing. A
+    tick Claude Code cannot send (an expired login, a rate limit) gets that reply
+    in the model's place, so it logs nothing and read as a tick missed with no
+    reason. A reply after the error (a retry that went through) clears it."""
+    newest, pb = None, prompt.encode()
+    for p in sorted(root.glob("*/*.jsonl")) if root.is_dir() else []:
+        try:
+            if p.stat().st_mtime < after.timestamp():
+                continue
+            with p.open("rb") as f:
+                size = f.seek(0, os.SEEK_END)
+                f.seek(max(0, size - TAIL_BYTES))
+                data = f.read()
+        except OSError:
+            continue
+        # Back from the end to the newest line that is a tick prompt, not a quote of one.
+        d, i, end = None, data.rfind(pb), -1
+        while i != -1:
+            start = data.rfind(b"\n", 0, i) + 1
+            end = data.find(b"\n", i)
+            end = len(data) if end == -1 else end
+            d = _row(data[start:end])
+            if tick_prompt_row(d, prompt) and not d.get("isSidechain"):
+                break
+            d, i = None, data.rfind(pb, 0, start)
+        if d is None:
+            continue
+        try:
+            at = parse_time(d.get("timestamp")) if isinstance(d.get("timestamp"), str) else None
+        except ValueError:
+            at = None
+        if not at or at <= after:
+            continue
+        said = None
+        for line in data[end + 1:].split(b"\n"):
+            if b'"assistant"' not in line:
+                continue
+            r = _row(line)
+            if isinstance(r, dict) and not r.get("isSidechain") and r.get("type") == "assistant":
+                said = api_error_text(r)
+        if said and (newest is None or at > newest[0]):
+            newest = (at, said)
+    return newest
+
+
+def failed_line(cfg: dict, failed: tuple[dt.datetime, str]) -> str:
+    """The panel's words for a failed tick; one whose error is a login says /login."""
+    at, text = failed
+    hint = " · run /login" if "/login" not in text and re.search(r"\blog ?in\b|authenticat", text, re.I) else ""
+    return f"{_when(cfg, at)} tick failed: {clip(text)}{hint}"
 
 
 CONTEXT_KEYS = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
@@ -1754,6 +1848,10 @@ def panel(cfg: dict) -> dict:
     lag_m = round(lag.total_seconds() / 60)
     # Ticks due since the last scan that have not run by their usual lag and a grace.
     late = untraced(cfg, parse_time(rows[scans[-1]]["ts"]), now() - lag - LATE_GRACE, rows) if scans else []
+    # Why a tick due since the last scan has not scanned, when Claude Code said:
+    # read from the transcripts only then, so not each minute between ticks.
+    due = untraced(cfg, parse_time(rows[scans[-1]]["ts"]), now(), rows) if scans else []
+    failed = failed_tick(projects_root(), parse_time(rows[scans[-1]]["ts"])) if due else None
     verdicts = {}
     for r in asks:
         m = re.search(r"github\.com/([\w.-]+)/([\w.-]+)/pull/(\d+)", r["ref"] or "") \
@@ -1773,7 +1871,8 @@ def panel(cfg: dict) -> dict:
                 "quiet" if not since_scan else f"{len(since_scan)} event{'s' * (len(since_scan) != 1)}")
             + (f" · {len(late)} missed since" if late else "")
             if scans else "none yet", "read": f"{local_now(cfg):%H:%M}",
-            "trigger": trigger_expired(cfg, parse_time(rows[scans[-1]]["ts"]) if scans else None)}
+            "trigger": trigger_expired(cfg, parse_time(rows[scans[-1]]["ts"]) if scans else None),
+            "failed": failed_line(cfg, failed) if failed else ""}
 
 
 def trigger_expired(cfg: dict, last_scan: dt.datetime | None = None) -> str:

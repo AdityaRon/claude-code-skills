@@ -114,15 +114,15 @@ Mutations (run.py --mutate applies each and expects this file to fail):
                 except (ValueError, RecursionError):` => `                    call = call_usage(json.loads(line))
                 except ValueError:`
   tick-deep-crashes: hub.py: `                except (ValueError, RecursionError):   # a row too deep to parse skips itself` => `                except ValueError:`
-  tick-row-shape-unchecked: hub.py: `                if not isinstance(d, dict):
-                    continue
-                m = d.get("message")` => `                m = d.get("message")`
+  tick-row-shape-unchecked: hub.py: `    if not isinstance(d, dict):
+        return False
+    c = row_text(d)` => `    c = row_text(d)`
   tick-message-shape-unchecked: hub.py: `c = m.get("content") if isinstance(m, dict) else None` => `c = (m or {}).get("content")`
   tick-text-type-unchecked: hub.py: ` and isinstance(b.get("text"), str))` => `)`
   tick-any-record-type: hub.py: `if d.get("type") == "user" and isinstance(c, str)` => `if isinstance(c, str)`
   context-dropped-after-boundary: hub.py: `nothing has run since the latest", context]` => `nothing has run since the latest"]`
   baseline-of-the-first-compaction: hub.py: `count, base, when, after = count + 1, None, d.get("timestamp") or "", True` => `count, base, when, after = count + 1, base, when or d.get("timestamp") or "", base is None`
-  subagent-transcript-counts: hub.py: `root.glob("*/*.jsonl")` => `root.glob("**/*.jsonl")`
+  subagent-transcript-counts: hub.py: `in root.glob("*/*.jsonl")` => `in root.glob("**/*.jsonl")`
   quoted-prompt-counts: hub.py: `if d.get("type") == "user" and isinstance(c, str) and c.strip().startswith(prompt):` => `if True:`
   launch-without-panel: hub.py: `print(cmd + (f" --plugin-dir {shlex_quote(str(panel))}" if panel else ""))` => `print(cmd)`
   days-unvalidated: hub.py: `or any(d not in DAYS for d in a["days"]):` => `or False:`

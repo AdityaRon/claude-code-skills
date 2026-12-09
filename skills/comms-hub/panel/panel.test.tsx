@@ -71,7 +71,8 @@ const FIXTURE = /* fixture:start */ {
   "next_tick": "10:07",
   "last_tick": "09:45, 1 event",
   "read": "10:00",
-  "trigger": ""
+  "trigger": "",
+  "failed": ""
 } /* fixture:end */
 
 // The pane as most tests draw it: nothing held, and a pre-JSONL line too long for a row.
@@ -202,6 +203,53 @@ test('an expired trigger leads the foot, in amber', async ($, on) => {
 
   expect(await texts($)).toContain('trigger expired 09:07 · next tick 10:07 · last scan: 09:45, 1 event · read 10:00')
   expect(await colorOf($, /^trigger expired 09:07$/)).toBe('warning')
+})
+
+// 12-07: four ticks got "Login expired" from Claude Code and logged nothing, so
+// the pane only counted them missed, and no one was looking at it.
+const FAILED = '09:38 tick failed: Login expired · Please run /login'
+test('a tick that failed leads the foot in amber, and is notified once until a read with none, which takes it back', async ($, on) => {
+  const out = world(on, { now: json({ ...PANEL, failed: FAILED }) })
+  const notes: string[] = []
+  const takenBack: string[] = []
+  on('ui.notify', (_, e) => { notes.push(e.text); return { value: { isSent: true, channel: 'client' } } })
+  on('ui.cancelNotify', (_, e) => { takenBack.push(e.key); return { value: { isSent: true } } })
+  await $.command.run({ command: 'comms', args: '' })
+
+  expect(await texts($)).toContain(`${FAILED} · next tick 10:07 · last scan: 09:45, 1 event · read 10:00`)
+  expect(await colorOf($, /^09:38 tick failed: Login expired · Please run \/login$/)).toBe('warning')
+  await $.command.run({ command: 'comms', args: '' })
+  expect([notes, takenBack]).toEqual([[FAILED], []])
+  out.now = json(PANEL)
+  await $.command.run({ command: 'comms', args: '' })
+  await $.command.run({ command: 'comms', args: '' })
+  expect(takenBack).toEqual(['tick-failed'])
+  out.now = json({ ...PANEL, failed: '10:08 tick failed: Rate limited' })
+  await $.command.run({ command: 'comms', args: '' })
+  expect([notes, takenBack]).toEqual([[FAILED, '10:08 tick failed: Rate limited'], ['tick-failed']])
+})
+
+// A reload forgets whether a notification is out: the first clean read takes it back, once.
+test('the first clean read takes back a notification that may be out, once', async ($, on) => {
+  world(on)
+  const takenBack: string[] = []
+  on('ui.cancelNotify', (_, e) => { takenBack.push(e.key); return { value: { isSent: true } } })
+  await $.command.run({ command: 'comms', args: '' })
+  await $.command.run({ command: 'comms', args: '' })
+
+  expect(takenBack).toEqual(['tick-failed'])
+})
+
+test('a tick that failed leads the phone status line and the /comms text', async ($, on) => {
+  world(on, { now: json({ ...PANEL, failed: FAILED }) }, { isPlaced: false, reason: 'no dock' }, ['terminal', 'mobile'])
+  const statuses: (string | undefined)[] = []
+  const logs: string[] = []
+  on('ui.status', (_, e) => { statuses.push(e.text); return { value: undefined } })
+  on('ui.log', (_, e) => { logs.push(e.text); return { value: undefined } })
+  await $.command.run({ command: 'comms', args: '' })
+
+  expect(statuses.at(-1)?.startsWith(`Comms: ${FAILED} · 1 need you`)).toBe(true)
+  expect(logs[0]?.endsWith(`next tick 10:07 · ${FAILED}`)).toBe(true)
 })
 
 // Ages and "stale" come from hub.py as it reads, so with no turn ending they froze.
