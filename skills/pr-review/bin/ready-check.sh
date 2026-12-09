@@ -1,19 +1,27 @@
 #!/usr/bin/env bash
-# ready-check.sh PR [--reviewed-sha SHA] [--repo OWNER/REPO]
+# ready-check.sh PR [--reviewed-sha SHA] [--repo OWNER/REPO] [--mark [--skip-kind K] [--before-ci]]
 # Required checks green (pass or skipping; all reported checks when the branch
 # requires none) and, with --reviewed-sha, the head is that sha, or later commits
 # change only test files or the top-level README/CHANGELOG.
-# Exit 0 ready; 1 not ready, or no checks reported yet; 2 a usage or gh error.
+# --mark runs `gh pr ready` on READY, in the run that compared the head. Without
+# --reviewed-sha it marks only a PR whose whole diff is tests or docs, or with
+# --skip-kind comments|generated|pin, a claim it logs. --before-ci marks a draft
+# whose CI has reported nothing (CI that runs only once a PR is ready).
+# Exit 0 ready (and marked, with --mark); 1 not ready, or no checks reported yet;
+# 2 a usage or gh error.
 set -u
 
 usage() { sed -n '2,4p' "$0" | sed 's/^# \{0,1\}//'; }
 
-PR="" SHA=""
+PR="" SHA="" MARK=0 KIND="" BEFORE_CI=0
 SHORT_SHA='^[0-9a-f]{7,64}$' FULL_SHA='^[0-9a-f]{40,64}$'
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --reviewed-sha) [[ $# -ge 2 ]] || { usage >&2; exit 2; }; SHA=$2; shift 2 ;;
     --repo) [[ $# -ge 2 ]] || { usage >&2; exit 2; }; export GH_REPO=$2; shift 2 ;;
+    --mark) MARK=1; shift ;;
+    --skip-kind) [[ $# -ge 2 ]] || { usage >&2; exit 2; }; KIND=$2; shift 2 ;;
+    --before-ci) BEFORE_CI=1; shift ;;
     -h|--help) usage; exit 0 ;;
     -*) usage >&2; exit 2 ;;
     *) [[ -z "$PR" ]] || { usage >&2; exit 2; }; PR=$1; shift ;;
@@ -25,6 +33,13 @@ for t in gh jq; do
 done
 if [[ -n "$SHA" ]] && ! [[ "$SHA" =~ $SHORT_SHA ]]; then
   echo "ready-check: --reviewed-sha wants a hex sha of 7 or more characters, not '$SHA'"; exit 2
+fi
+case "$KIND" in
+  ''|comments|generated|pin) ;;
+  *) echo "ready-check: --skip-kind is comments, generated or pin, not '$KIND'"; exit 2 ;;
+esac
+if [[ $MARK -eq 0 && ( -n "$KIND" || $BEFORE_CI -eq 1 ) ]]; then
+  echo "ready-check: --skip-kind and --before-ci go with --mark"; exit 2
 fi
 
 RC=0
@@ -39,19 +54,45 @@ echo "head: $HEAD"
 # A test is exempt by basename, and not under a templates or fixtures directory.
 # A removed or renamed file is not exempt; nor is a helper such as tests/lib.sh,
 # nor a name with a control character (jq's $ matches before a final newline).
-DELTA_JQ='.status == "ahead" and (.files | type) == "array" and (.files | length) >= 1 and (.files | length) < 300
+# With $whole (a PR's diff from its base, for --mark with no review), a branch the
+# base moved past is read too, and Markdown under docs/ counts as docs.
+DELTA_JQ='(.status == "ahead" or ($whole and .status == "diverged")) and (.files | type) == "array" and (.files | length) >= 1 and (.files | length) < 300
   and all(.files[]; (.status == "added" or .status == "modified") and (.filename as $f
     | ($f | split("/")) as $p | ($p | last) as $b
     | ($f | explode | all(. >= 32))
       and (($f == "README.md" or $f == "CHANGELOG.md")
+        or ($whole and $p[0] == "docs" and ($b | test("\\.md$")))
         or (($p[:-1] | any(. == "templates" or . == "fixtures") | not)
             and ($b | test("^test_.*\\.py$|_test\\.py$|\\.test\\.sh$|_test\\.go$|\\.test\\.(js|ts|tsx)$"))))))'
 EXEMPT=0
+# --mark with no review: the PR's whole diff, from its base, must be what the
+# skill lets skip one (tests, the top-level README/CHANGELOG, Markdown under
+# docs/), or carry a --skip-kind claim. A prompt such as SKILL.md is code.
+BASIS=""
+if [[ $MARK -eq 1 && -n "$SHA" ]]; then
+  BASIS="reviewed:${SHA:0:12}"
+elif [[ $MARK -eq 1 && -n "$KIND" ]]; then
+  BASIS="skip:$KIND"; echo "skip kind claimed: $KIND (no review)"
+elif [[ $MARK -eq 1 ]]; then
+  BASE=$(gh pr view "$PR" --json baseRefName --jq .baseRefName 2>&1) || { echo "ready-check: gh pr view $PR gave no base: $BASE"; exit 2; }
+  if ! CMP=$(gh api "repos/{owner}/{repo}/compare/$BASE...$HEAD" 2>&1); then
+    echo "ready-check: gh api compare $BASE...$HEAD failed: $CMP"; exit 2
+  fi
+  if ! V=$(printf '%s' "$CMP" | jq -r --argjson whole true "if $DELTA_JQ then \"yes \\(.files | length)\" else \"no\" end" 2>&1); then
+    echo "ready-check: could not read the compare of $BASE...$HEAD: $V"; exit 2
+  fi
+  if [[ "$V" == yes\ * ]]; then
+    BASIS="skip:tests-docs"; echo "diff from $BASE: ${V#yes } files, tests or docs only (no review)"
+  else
+    echo "NOT READY: --mark with no --reviewed-sha, and the diff from $BASE is not tests or docs only: delegate a review, then pass --reviewed-sha (or --skip-kind for comments, generated or a pin)"
+    RC=1
+  fi
+fi
 if [[ -n "$SHA" && "$HEAD" != "$SHA"* ]]; then
   if ! CMP=$(gh api "repos/{owner}/{repo}/compare/$SHA...$HEAD" 2>&1); then
     echo "ready-check: gh api compare $SHA...$HEAD failed: $CMP"; exit 2
   fi
-  if ! V=$(printf '%s' "$CMP" | jq -r "if $DELTA_JQ then \"yes \\(.files | length)\" else \"no\" end" 2>&1); then
+  if ! V=$(printf '%s' "$CMP" | jq -r --argjson whole false "if $DELTA_JQ then \"yes \\(.files | length)\" else \"no\" end" 2>&1); then
     echo "ready-check: could not read the compare of $SHA...$HEAD: $V"; exit 2
   fi
   if [[ "$V" == yes\ * ]]; then
@@ -89,6 +130,19 @@ required_names() {
 if ! WANT=$(required_names); then
   echo "ready-check: could not read the base branch's required checks: $WANT"; exit 2
 fi
+# No checks reported: NOT READY, unless --before-ci marks a draft whose CI runs
+# only once it is ready. A draft is said, with the flag that would mark it.
+NOCHECKS=0
+no_checks() {
+  local draft=""
+  [[ $MARK -eq 1 ]] && draft=$(gh pr view "$PR" --json isDraft --jq .isDraft 2>/dev/null)
+  if [[ $BEFORE_CI -eq 1 && "$draft" == true ]]; then
+    echo "no checks reported on this draft: --before-ci marks it, and CI runs from the mark"; NOCHECKS=1; return
+  fi
+  echo "NOT READY: no checks reported on this head: CI has not started, or runs none"
+  [[ "$draft" == true ]] && echo "(a draft: if its CI runs only once it is ready, --mark --before-ci marks it)"
+  exit 1
+}
 SCOPE=required
 if ! LIST=$(checks --required); then
   case "$LIST" in
@@ -96,41 +150,61 @@ if ! LIST=$(checks --required); then
       SCOPE="all reported (gh reports no required ones)"
       if ! LIST=$(checks); then
         case "$LIST" in
-          *"no checks reported"*) echo "NOT READY: no checks reported on this head: CI has not started, or runs none"; exit 1 ;;
+          *"no checks reported"*) no_checks ;;
           *) echo "ready-check: gh pr checks $PR failed: $LIST"; exit 2 ;;
         esac
       fi ;;
-    *"no checks reported"*) echo "NOT READY: no checks reported on this head: CI has not started, or runs none"; exit 1 ;;
+    *"no checks reported"*) no_checks ;;
     *) echo "ready-check: gh pr checks $PR --required failed: $LIST"; exit 2 ;;
   esac
 fi
-N=$(printf '%s' "$LIST" | jq 'length')
-BAD=$(printf '%s' "$LIST" | jq -r '.[] | select(.bucket != "pass" and .bucket != "skipping") | "\(.bucket)\t\(.name)"')
-if [[ "$N" -eq 0 ]]; then
-  echo "NOT READY: no checks reported on this head: CI has not started, or runs none"; exit 1
+N=0 BAD="" MISSING=0
+if [[ $NOCHECKS -eq 0 ]]; then
+  N=$(printf '%s' "$LIST" | jq 'length')
+  [[ "$N" -eq 0 ]] && no_checks
 fi
-if [[ -n "$BAD" ]]; then
-  while IFS=$'\t' read -r b n; do echo "NOT READY: $n is $b"; done <<< "$BAD"
-  RC=1
-fi
-HAVE=$(printf '%s' "$LIST" | jq -r '.[].name')
-MISSING=0
-while IFS= read -r n; do
-  [[ -z "$n" ]] && continue
-  if ! printf '%s\n' "$HAVE" | grep -Fxq -- "$n"; then
-    echo "NOT READY: $n is required and has not reported on this head"; MISSING=$((MISSING + 1)); RC=1
+if [[ $NOCHECKS -eq 0 ]]; then
+  BAD=$(printf '%s' "$LIST" | jq -r '.[] | select(.bucket != "pass" and .bucket != "skipping") | "\(.bucket)\t\(.name)"')
+  if [[ -n "$BAD" ]]; then
+    while IFS=$'\t' read -r b n; do echo "NOT READY: $n is $b"; done <<< "$BAD"
+    RC=1
   fi
-done <<< "$WANT"
+  HAVE=$(printf '%s' "$LIST" | jq -r '.[].name')
+  while IFS= read -r n; do
+    [[ -z "$n" ]] && continue
+    if ! printf '%s\n' "$HAVE" | grep -Fxq -- "$n"; then
+      echo "NOT READY: $n is required and has not reported on this head"; MISSING=$((MISSING + 1)); RC=1
+    fi
+  done <<< "$WANT"
+fi
 AFTER=$(gh pr view "$PR" --json headRefOid --jq .headRefOid 2>&1)
 if [[ "$AFTER" != "$HEAD" ]]; then
   echo "NOT READY: the head moved to $AFTER while this ran: run it again"; RC=1
 fi
-echo "checks: $N read, $SCOPE; $(printf '%s\n' "$BAD" | grep -c . | tr -d ' ') not green, $MISSING required not reported"
+if [[ $NOCHECKS -eq 1 ]]; then
+  echo "checks: none reported on the draft (--before-ci)"
+else
+  echo "checks: $N read, $SCOPE; $(printf '%s\n' "$BAD" | grep -c . | tr -d ' ') not green, $MISSING required not reported"
+fi
 if [[ $RC -eq 0 && $EXEMPT -eq 1 ]]; then
   echo "READY (reviewed at ${SHA:0:7}; later commits change only tests or docs: give each changed test's mutation run in the handoff)"
 elif [[ $RC -eq 0 && -n "$SHA" ]]; then
   echo "READY"
+elif [[ $RC -eq 0 && -n "$BASIS" ]]; then
+  echo "READY (no review: ${BASIS#skip:})"
 elif [[ $RC -eq 0 ]]; then
   echo "READY (checks only: no --reviewed-sha, so the head was not compared with a review)"
+fi
+# The mark, in the run that compared the head; one line a mark, to count them by.
+if [[ $RC -eq 0 && $MARK -eq 1 ]]; then
+  if ! OUT=$(gh pr ready "$PR" 2>&1); then
+    echo "ready-check: gh pr ready $PR failed: $OUT"; exit 2
+  fi
+  URL=$(gh pr view "$PR" --json url --jq .url 2>/dev/null)
+  LOG="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/logs/pr-ready.log"
+  mkdir -p "$(dirname "$LOG")" 2>/dev/null
+  printf '%s\t%s\t%s\t%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${URL:-$PR}" "$HEAD" \
+    "$BASIS$([[ $NOCHECKS -eq 1 ]] && echo ',before-ci')" >> "$LOG" 2>/dev/null
+  echo "MARKED READY ($BASIS$([[ $NOCHECKS -eq 1 ]] && echo ', before CI'))"
 fi
 exit "$RC"

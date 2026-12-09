@@ -127,7 +127,8 @@ description: How to write, return or delegate a PR review, answer review comment
 
 ## Requesting review
 
-- Before marking a PR ready, or opening one as ready, delegate one review
+- Open a PR as a draft (`gh pr create --draft`). Before marking it ready,
+  delegate one review
   of base..head to a fresh-context subagent (see "Delegated review"). Skip
   it, and say so in the handoff, when the diff changes only docs or
   comments (a prompt or instruction file is code), generated files, a
@@ -147,9 +148,14 @@ description: How to write, return or delegate a PR review, answer review comment
   regenerated, not edited.
 - Mark ready, or re-request, only at a head a fresh-context review read (or
   one the skip above covers, said in the handoff), with required checks
-  green or each red one explained in the handoff: run
-  `bash ~/.claude/skills/pr-review/bin/ready-check.sh <PR> --reviewed-sha <sha>`,
-  without `--reviewed-sha` only when the diff's kind skipped the review.
+  green or each red one explained in the handoff. Mark with
+  `bash ~/.claude/skills/pr-review/bin/ready-check.sh <PR> --reviewed-sha <sha> --mark`:
+  it runs `gh pr ready` itself on READY. Never run `gh pr ready` yourself,
+  nor from a loop that waits for CI; the harness denies it. Without
+  `--reviewed-sha`, `--mark` marks only a diff of tests or docs;
+  `--skip-kind comments|generated|pin` claims another skip kind, and is
+  logged. `--before-ci` marks a draft whose CI runs only once it is ready.
+  Re-requesting a review of a PR already ready: ready-check without `--mark`.
   A commit after the review, a fix included, gets a delegated review of
   the commits since, unless ready-check finds only tests or top-level
   docs changed; then the handoff gives each changed test's mutation run.

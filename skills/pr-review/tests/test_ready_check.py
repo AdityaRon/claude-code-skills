@@ -7,7 +7,7 @@ Mutations (run.py --mutate applies each and expects this file to fail):
   no-fallback-to-all: ready-check.sh: `    *"no required checks"*)
       SCOPE=` => `    *"no required checks, never"*)
       SCOPE=`
-  empty-list-ready: ready-check.sh: `if [[ "$N" -eq 0 ]]; then` => `if false; then`
+  empty-list-ready: ready-check.sh: `  [[ "$N" -eq 0 ]] && no_checks` => `  true`
   gh-status-trusted: ready-check.sh: `jq -e 'type == "array"' >/dev/null 2>&1; then printf` => `jq -e 'type == "array"' >/dev/null 2>&1 && false; then printf`
   repo-dropped: ready-check.sh: `export GH_REPO=$2; shift 2 ;;` => `shift 2 ;;`
   unreported-required-ok: ready-check.sh: `if ! printf '%s\n' "$HAVE" | grep -Fxq -- "$n"; then` => `if false; then`
@@ -16,7 +16,7 @@ Mutations (run.py --mutate applies each and expects this file to fail):
   head-move-unseen: ready-check.sh: `if [[ "$AFTER" != "$HEAD" ]]; then` => `if false; then`
   checks-only-unlabelled: ready-check.sh: `if [[ $RC -eq 0 && -n "$SHA" ]]; then` => `if [[ $RC -eq 0 ]]; then`
   hidden-list-is-none: ready-check.sh: `if .protected == true and (.protection.required_status_checks.contexts | type) != "array"` => `if false`
-  delta-status-unchecked: ready-check.sh: `.status == "ahead" and` => `true and`
+  delta-status-unchecked: ready-check.sh: `(.status == "ahead" or ($whole and .status == "diverged")) and` => `true and`
   delta-empty-ok: ready-check.sh: `(.files | length) >= 1 and` => `true and`
   delta-cap-unchecked: ready-check.sh: `(.files | length) < 300` => `(.files | length) < 99999`
   delta-removed-ok: ready-check.sh: `(.status == "added" or .status == "modified") and` => `true and`
@@ -27,6 +27,18 @@ Mutations (run.py --mutate applies each and expects this file to fail):
   delta-control-char-ok: ready-check.sh: `($f | explode | all(. >= 32))` => `true`
   delta-js-ts-dropped: ready-check.sh: `\\.test\\.(js|ts|tsx)$` => `\\.test\\.(tsx)$`
   delta-mutation-run-unasked: ready-check.sh: `: give each changed test's mutation run in the handoff)` => `)`
+  mark-without-review: ready-check.sh: `delegate a review, then pass --reviewed-sha (or --skip-kind for comments, generated or a pin)"
+    RC=1` => `delegate a review"
+    BASIS=skip:none`
+  mark-past-not-ready: ready-check.sh: `if [[ $RC -eq 0 && $MARK -eq 1 ]]; then` => `if [[ $MARK -eq 1 ]]; then`
+  whole-docs-dropped: ready-check.sh: `        or ($whole and $p[0] == "docs" and ($b | test("\\.md$")))
+` => ``
+  whole-diverged-dropped: ready-check.sh: `($whole and .status == "diverged")` => `false`
+  delta-reads-docs: ready-check.sh: `jq -r --argjson whole false` => `jq -r --argjson whole true`
+  before-ci-not-a-draft: ready-check.sh: `if [[ $BEFORE_CI -eq 1 && "$draft" == true ]]; then` => `if [[ $BEFORE_CI -eq 1 ]]; then`
+  mark-failure-ignored: ready-check.sh: `echo "ready-check: gh pr ready $PR failed: $OUT"; exit 2` => `true`
+  mark-unlogged: ready-check.sh: `>> "$LOG" 2>/dev/null` => `>/dev/null 2>/dev/null`
+  kind-unchecked: ready-check.sh: `''|comments|generated|pin) ;;` => `*) ;;`
 """
 from __future__ import annotations
 
@@ -51,6 +63,8 @@ args="$*"; printf '%s GH_REPO=%s\n' "${args//$'\n'/ }" "${GH_REPO:-}" >> "$FAKE_
 case "$1 $2" in
   "pr view")
     [[ " $* " == *" baseRefName "* ]] && { echo main; exit 0; }
+    [[ " $* " == *" isDraft "* ]] && { echo "${FAKE_DRAFT:-false}"; exit 0; }
+    [[ " $* " == *" url "* ]] && { echo "https://github.com/acme/app/pull/17"; exit 0; }
     [[ -n "$FAKE_HEAD" ]] || { echo "no pull requests found" >&2; exit 1; }
     if grep -q headRefOid "$FAKE_LOG.views" 2>/dev/null && [[ -n "${FAKE_HEAD2:-}" ]]; then echo "$FAKE_HEAD2"
     else echo "$FAKE_HEAD"; fi
@@ -63,6 +77,9 @@ case "$1 $2" in
     q=""; prev=""; for a in "$@"; do [[ "$prev" == --jq ]] && q=$a; prev=$a; done
     case "$2" in */rules/branches/main) doc=$FAKE_RULES ;; */branches/main) doc=$FAKE_BRANCH ;; *) exit 3 ;; esac
     printf '%s' "$doc" | jq -r "$q" ;;
+  "pr ready")
+    [[ "${FAKE_READY_RC:-0}" == 0 ]] || { echo "GraphQL: not allowed" >&2; exit "$FAKE_READY_RC"; }
+    echo "marked"; exit 0 ;;
   "pr checks")
     v=$FAKE_ALL; [[ " $* " == *" --required "* ]] && v=$FAKE_REQUIRED
     case "$v" in
@@ -87,7 +104,7 @@ def checks(*pairs):
     return json.dumps([{"name": n, "bucket": b} for n, b in pairs])
 
 
-class ReadyCheck(unittest.TestCase):
+class GhFake(unittest.TestCase):
     def setUp(self):
         if not shutil.which("jq"):
             self.skipTest("no jq")
@@ -101,7 +118,7 @@ class ReadyCheck(unittest.TestCase):
         shutil.rmtree(self.dir, ignore_errors=True)
 
     def run_it(self, *args, head=HEAD, required=None, all_=None, rc=0, protected="", rules="", head2="",
-               api_fail="", branch=None, compare=None, compare_fail=""):
+               api_fail="", branch=None, compare=None, compare_fail="", draft="false", ready_rc=0):
         (self.dir / "log.views").unlink(missing_ok=True)
         names = [n for n in protected.split("\n") if n]
         if branch is None:
@@ -115,10 +132,13 @@ class ReadyCheck(unittest.TestCase):
                "FAKE_ALL": all_ if all_ is not None else checks(("ci", "pass")), "FAKE_CHECKS_RC": str(rc),
                "FAKE_BRANCH": json.dumps(branch), "FAKE_RULES": json.dumps(ruleset), "FAKE_HEAD2": head2,
                "FAKE_API_FAIL": api_fail, "FAKE_COMPARE": json.dumps(compare or {}),
-               "FAKE_COMPARE_FAIL": compare_fail}
+               "FAKE_COMPARE_FAIL": compare_fail, "FAKE_DRAFT": draft, "FAKE_READY_RC": str(ready_rc),
+               "CLAUDE_CONFIG_DIR": str(self.dir)}
         p = subprocess.run(["bash", str(SCRIPT), "17", *args], capture_output=True, text=True, env=env, timeout=30)
         return p.returncode, p.stdout + p.stderr
 
+
+class ReadyCheck(GhFake):
     def test_all_required_green_is_ready(self):
         rc, out = self.run_it("--reviewed-sha", HEAD, required=checks(("build", "pass"), ("lint", "pass")),
                               protected="build\nlint")
@@ -262,6 +282,96 @@ class ReadyCheck(unittest.TestCase):
     def test_usage(self):
         self.assertEqual(self.run_it("extra")[0], 2)
         self.assertEqual(self.run_it("--bogus")[0], 2)
+
+
+class Mark(GhFake):
+    """--mark runs gh pr ready itself, in the run that compared the head: a
+    ready mark the skill asked for in prose was skipped 29 of 45 times on one
+    machine (12-01 to 12-09), 2 of them by a loop waiting on green CI."""
+
+    def marked(self):
+        return any(c.startswith("pr ready 17") for c in self.log.read_text().splitlines())
+
+    def ready_log(self):
+        p = self.dir / "logs" / "pr-ready.log"
+        return [ln.split("\t") for ln in p.read_text().splitlines()] if p.is_file() else []
+
+    def test_at_the_reviewed_head_it_marks_and_logs(self):
+        rc, out = self.run_it("--mark", "--reviewed-sha", HEAD)
+        self.assertEqual(rc, 0, out)
+        self.assertTrue(self.marked(), out)
+        self.assertIn(f"MARKED READY (reviewed:{HEAD[:12]})", out)
+        rows = self.ready_log()
+        self.assertEqual([r[1:] for r in rows], [["https://github.com/acme/app/pull/17", HEAD, f"reviewed:{HEAD[:12]}"]])
+
+    def test_with_no_review_a_code_diff_is_not_marked(self):
+        rc, out = self.run_it("--mark", compare=delta("bin/tool.sh", "tests/test_a.py"))
+        self.assertEqual(rc, 1, out)
+        self.assertIn("NOT READY: --mark with no --reviewed-sha", out)
+        self.assertFalse(self.marked(), out)
+        self.assertEqual(self.ready_log(), [])
+
+    def test_a_head_past_the_review_is_not_marked(self):
+        rc, out = self.run_it("--mark", "--reviewed-sha", "b" * 40, compare=delta("bin/tool.sh"))
+        self.assertEqual(rc, 1, out)
+        self.assertFalse(self.marked(), out)
+
+    def test_a_head_that_moves_while_it_runs_is_not_marked(self):
+        rc, out = self.run_it("--mark", "--reviewed-sha", HEAD, head2="c" * 40)
+        self.assertEqual(rc, 1, out)
+        self.assertFalse(self.marked(), out)
+
+    def test_red_checks_are_not_marked(self):
+        rc, out = self.run_it("--mark", "--reviewed-sha", HEAD, required=checks(("ci", "fail")), protected="ci")
+        self.assertEqual(rc, 1, out)
+        self.assertFalse(self.marked(), out)
+
+    def test_a_pr_of_tests_and_docs_only_marks_with_no_review(self):
+        rc, out = self.run_it("--mark", compare=delta("tests/test_a.py", "docs/guide.md", "README.md", status="diverged"))
+        self.assertEqual(rc, 0, out)
+        self.assertTrue(self.marked(), out)
+        self.assertIn("READY (no review: tests-docs)", out)
+        self.assertEqual(self.ready_log()[0][3], "skip:tests-docs")
+        for name, cmp in {"a prompt": delta("skills/x/SKILL.md"), "a removed test": delta(("tests/test_a.py", "removed")),
+                          "docs not Markdown": delta("docs/diagram.png"), "a nested readme": delta("sub/README.md")}.items():
+            self.log.write_text("")
+            rc, out = self.run_it("--mark", compare=cmp)
+            self.assertEqual((rc, self.marked()), (1, False), (name, out))
+
+    def test_a_skip_kind_is_a_logged_claim(self):
+        rc, out = self.run_it("--mark", "--skip-kind", "pin", compare=delta("config/skills.pin"))
+        self.assertEqual(rc, 0, out)
+        self.assertIn("skip kind claimed: pin (no review)", out)
+        self.assertEqual(self.ready_log()[0][3], "skip:pin")
+        self.assertEqual(self.run_it("--mark", "--skip-kind", "small")[0], 2)
+        self.assertEqual(self.run_it("--skip-kind", "pin")[0], 2, "a claim marks nothing without --mark")
+
+    def test_a_draft_whose_ci_waits_for_ready_marks_only_with_before_ci(self):
+        none = dict(required="NONE", all_="NOCHECKS")
+        rc, out = self.run_it("--mark", "--reviewed-sha", HEAD, draft="true", **none)
+        self.assertEqual((rc, self.marked()), (1, False), out)
+        self.assertIn("--mark --before-ci marks it", out)
+        rc, out = self.run_it("--mark", "--before-ci", "--reviewed-sha", HEAD, draft="false", **none)
+        self.assertEqual((rc, self.marked()), (1, False), "not a draft: its checks are owed")
+        rc, out = self.run_it("--mark", "--before-ci", "--reviewed-sha", HEAD, draft="true", **none)
+        self.assertEqual((rc, self.marked()), (0, True), out)
+        self.assertIn("MARKED READY (reviewed:aaaaaaaaaaaa, before CI)", out)
+        self.assertEqual(self.ready_log()[0][3], "reviewed:aaaaaaaaaaaa,before-ci")
+        self.log.write_text("")
+        rc, out = self.run_it("--mark", "--before-ci", draft="true", compare=delta("bin/tool.sh"), **none)
+        self.assertEqual((rc, self.marked()), (1, False), "no review and a code diff: --before-ci does not lift that")
+
+    def test_a_mark_gh_refuses_is_an_error_and_unlogged(self):
+        rc, out = self.run_it("--mark", "--reviewed-sha", HEAD, ready_rc=1)
+        self.assertEqual(rc, 2, out)
+        self.assertIn("gh pr ready 17 failed", out)
+        self.assertEqual(self.ready_log(), [])
+
+    def test_without_mark_nothing_is_marked(self):
+        rc, out = self.run_it("--reviewed-sha", HEAD)
+        self.assertEqual(rc, 0, out)
+        self.assertFalse(self.marked(), out)
+        self.assertEqual(self.ready_log(), [])
 
 
 if __name__ == "__main__":
