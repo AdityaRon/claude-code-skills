@@ -1,0 +1,12 @@
+# Prompts a user would type. Never name the skill or its slash command.
+# The trigger is session state (the comms session's recurring tick), not a typed
+# request. The baseline decides whether to mark this skill exempt = "<reason>".
+[[load]]
+prompt = "Tick. Go through my GitHub review queue and my Slack replies, forward anything that belongs to the other sessions, and send the drafts they handed over once they pass your checks."
+
+[[load]]
+prompt = "Time for the periodic round: see which threads on my pull requests have been answered and approved, resolve them, and route any new events to the right peer sessions."
+
+[[skip]]
+prompt = "Set up a job that checks my open pull requests every ten minutes and tells me when CI fails."
+why = "the bundled loop skill owns recurring polling that is not the comms session's tick"

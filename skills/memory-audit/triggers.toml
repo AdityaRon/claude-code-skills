@@ -1,0 +1,10 @@
+# Prompts a user would type. Never name the skill or its slash command.
+[[load]]
+prompt = "One of my saved notes says PR 4821 is still a held draft. Before I rely on it, can you check whether that is still true?"
+
+[[load]]
+prompt = "My nightly check on my saved notes flagged two of them as stale. Work out what changed on GitHub and Jira since I wrote them and propose corrections."
+
+[[skip]]
+prompt = "My MEMORY.md has grown too long and Claude Code warns it will be truncated. Shorten it."
+why = "the memory-archive skill owns index size and read limits"

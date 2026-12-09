@@ -1,0 +1,10 @@
+# Prompts a user would type. Never name the skill or its slash command.
+[[load]]
+prompt = "The agent that worked on my migration overnight says all its tests passed. Can you check from its transcript whether that is true?"
+
+[[load]]
+prompt = "Which files did that background session change, and did it touch anything after its last clean test run?"
+
+[[skip]]
+prompt = "Look over the diff that agent produced and tell me if the change is any good."
+why = "judging the work is the bundled code-review skill's job, not a transcript reading"

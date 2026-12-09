@@ -12,3 +12,14 @@ runs weekly (`.github/workflows/mutations.yml`, Mondays 05:23 UTC); the comms
 panel's tests run daily (`.github/workflows/panel.yml`, 06:41 UTC).
 `skills/skill-forge/tests/live_acceptance.py` runs the acceptance checks against
 Postgres and Prometheus in Docker.
+
+Each skill ships `skills/<name>/triggers.toml`: prompts a user would type, with
+at least two `[[load]]` entries (the skill should load) and one `[[skip]]` with
+a `why` naming the owner (a near-miss it should not load for), or a top-level
+`exempt = "<reason>"` for a skill whose trigger is session state. A prompt never
+names the skill. `tests/repo-layout.test.sh` checks the format; `install.sh`
+does not install the file. The harness repo's `skill-triggers` workflow runs the
+cases weekly with `claude -p` against the pinned skills. A red means a
+description stopped loading its skill on a cold prompt (or loads it on a
+near-miss). A green is weak evidence: the clean HOME it runs in lacks a real
+session's rules, memory and other skills.

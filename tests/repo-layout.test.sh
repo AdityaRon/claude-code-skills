@@ -87,4 +87,59 @@ for f in skills/*/tests/run.py; do
   cmp -s "$f" skills/skill-forge/tests/run.py && pass "$f is skill-forge's" || fail "$f differs from skill-forge's" "copy skills/skill-forge/tests/run.py over it"
 done
 
+echo ""
+echo "=== every skill has trigger cases (triggers.toml) that parse and do not name the skill ==="
+# The harness repo's skill-triggers workflow runs them. 2 load and 1 skip, each with a
+# prompt (the skip with a why), or a top-level exempt string and no cases.
+TRIG_ROOT="${TRIG_ROOT:-.}"
+if ! TPY=$(bash skills/skill-forge/bin/python.sh 2>&1); then
+  fail "no python for the triggers.toml check" "$TPY"
+else
+  for d in "$TRIG_ROOT"/skills/*/; do
+    n=$(basename "$d")
+    if [[ ! -f "$d/triggers.toml" ]]; then fail "$n has no triggers.toml" "see docs/testing.md"; continue; fi
+    if ERR=$("$TPY" -B - "$d/triggers.toml" "$n" <<'PYEOF' 2>&1
+import re, sys
+try:
+    import tomllib
+except ImportError:
+    import tomli as tomllib
+path, name = sys.argv[1], sys.argv[2]
+try:
+    with open(path, "rb") as f:
+        d = tomllib.load(f)
+except Exception as e:
+    sys.exit("does not parse: %s" % e)
+bad = []
+ex = d.get("exempt")
+if ex is not None:
+    if not isinstance(ex, str) or not ex.strip():
+        bad.append("exempt must be a non-empty string")
+    if d.get("load") or d.get("skip"):
+        bad.append("exempt with cases")
+else:
+    load, skip = d.get("load"), d.get("skip")
+    if not isinstance(load, list) or len(load) < 2:
+        bad.append("needs at least 2 [[load]] entries")
+    if not isinstance(skip, list) or len(skip) < 1:
+        bad.append("needs at least 1 [[skip]] entry")
+    for kind, need in (("load", ("prompt",)), ("skip", ("prompt", "why"))):
+        for i, c in enumerate(d.get(kind) or []):
+            for k in need:
+                v = c.get(k) if isinstance(c, dict) else None
+                if not isinstance(v, str) or not v.strip():
+                    bad.append("%s %d has no %s" % (kind, i + 1, k))
+    pat = re.compile("[- ]".join(re.escape(x) for x in name.split("-")), re.I)
+    for kind in ("load", "skip"):
+        for i, c in enumerate(d.get(kind) or []):
+            p = c.get("prompt") if isinstance(c, dict) else None
+            if isinstance(p, str) and pat.search(p):
+                bad.append("%s %d prompt names the skill" % (kind, i + 1))
+if bad:
+    sys.exit("; ".join(bad))
+PYEOF
+    ); then pass "$n/triggers.toml"; else fail "$n/triggers.toml: $ERR" ""; fi
+  done
+fi
+
 results

@@ -1,0 +1,13 @@
+# Prompts a user would type. Never name the skill or its slash command.
+# The trigger is session state (any session except the comms session about to
+# send Slack), not a typed request. The baseline decides whether to mark this
+# skill exempt = "<reason>".
+[[load]]
+prompt = "Reply to Dana in the #deploys channel on Slack that the rollout is done and the dashboards look healthy."
+
+[[load]]
+prompt = "Add a thumbs-up reaction to the last message in my team's Slack thread about the outage, and schedule a follow-up for tomorrow 9am."
+
+[[skip]]
+prompt = "Remind me tomorrow at 9am to look at the outage follow-ups, here in my own session."
+why = "the bundled schedule skill owns reminders; no Slack message is sent"
