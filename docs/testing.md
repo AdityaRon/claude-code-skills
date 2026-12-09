@@ -8,7 +8,11 @@ harness's `bin/` at a fixed release, read from `$CCH_HARNESS_CLONE` or
 shellcheck, and compiles every Python file with Python 3.9 (macOS's
 `/usr/bin/python3`, the oldest any script runs under) in a `python:3.9-slim`
 container. Each skill's mutation list (`skills/<name>/tests/run.py --mutate`)
-runs weekly (`.github/workflows/mutations.yml`, Mondays 05:23 UTC); the comms
+runs weekly (`.github/workflows/mutations.yml`, Mondays 05:23 UTC). Each line
+reruns its whole test file until a test fails, so lines cost time: write one per
+guard decision and per behaviour a docstring or PR body claims, not one per
+branch; a table of forms gets one line per rule plus a test that walks every
+row. The comms
 panel's tests run daily (`.github/workflows/panel.yml`, 06:41 UTC).
 `skills/skill-forge/tests/live_acceptance.py` runs the acceptance checks against
 Postgres and Prometheus in Docker.

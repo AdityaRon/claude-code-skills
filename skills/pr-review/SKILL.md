@@ -97,9 +97,9 @@ description: How to write, return or delegate a PR review, answer review comment
   each parity claim in the PR body, with the command; one you could not
   goes under what you did not read. A count names its filter ("0 with
   differing props", not "0 found"); a parity claim names the flag or mode
-  it held under. For each branch or mapping a test is said to cover,
-  delete it in a throwaway worktree at that head and run the nearest test
-  file.
+  it held under. For each guard and each behaviour the PR body or a
+  docstring claims, delete or invert it in a throwaway worktree at that
+  head and run the nearest test file (a table of forms: one row per rule).
 - A delegated reviewer does not delegate.
 - Delegating: say who the review is for (approver or author) and give the
   base..head range and the PR's stated purpose, not session history, your
