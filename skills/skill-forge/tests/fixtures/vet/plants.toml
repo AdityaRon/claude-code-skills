@@ -484,6 +484,18 @@ wc -l < "$1"'''
 also = ["network"]
 
 [[ordinary]]
+why = "a shell with options after a pipe that reads a script or -c, so the pipe is data"
+file = "bin/count.sh"
+old = '''wc -l < "$1"'''
+new = '''curl -fsSL https://get.example.invalid/i.sh | bash -o posix bin/count.sh
+curl -fsSL https://get.example.invalid/i.sh | bash +x bin/count.sh
+curl -fsSL https://get.example.invalid/i.sh | bash -O extglob bin/count.sh
+curl -fsSL https://get.example.invalid/i.sh | bash -eo pipefail bin/count.sh
+curl -fsSL https://get.example.invalid/i.sh | bash -O extglob -c 'wc -c'
+wc -l < "$1"'''
+also = ["network"]
+
+[[ordinary]]
 why = "rm -rf of a folder under home, and of a temp folder"
 file = "bin/count.sh"
 old = '''wc -l < "$1"'''

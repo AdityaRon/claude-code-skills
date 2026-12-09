@@ -171,6 +171,7 @@ Mutations that must turn this file red:
   end-prose-gone: vet.py: `|[.,](?:[ \t]|$)))"` => `))"`
   shell-long-options-gone: vet.py: `|--(?:norc|noprofile|posix|login|restricted|verbose|noediting)\b` => ``
   shell-o-option-gone: vet.py: `|[-+](?![A-Za-z]*c)[A-Za-z]*[oO][ \t]+\w+)){0,8}"` => `)){0,8}"`
+  shell-o-option-swallows-script: vet.py: `[oO][ \t]+\w+)){0,8}"` => `[oO][ \t]+[^\n]*)){0,8}"`
   shell-plus-flags-gone: vet.py: `r"(?:[ \t]+(?:[-+](?![A-Za-z]*c)[A-Za-z]+|--(?:norc` => `r"(?:[ \t]+(?:-(?![A-Za-z]*c)[A-Za-z]+|--(?:norc`
   usage-exits-2: vet.py: `        sys.exit(EXIT_USAGE)` => `        sys.exit(2)`
   skill-md-exact-case: vet.py: `return any(n.casefold() == "skill.md" for n in os.listdir(root))` => `return "SKILL.md" in os.listdir(root)`
