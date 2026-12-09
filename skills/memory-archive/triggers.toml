@@ -1,0 +1,10 @@
+# Prompts a user would type. Never name the skill or its slash command.
+[[load]]
+prompt = "Claude Code says my MEMORY.md is over the 25,000 byte limit and the tail is being dropped. Help me get it back under."
+
+[[load]]
+prompt = "My memory index is at 190 lines and close to what gets read. Which entries could be shelved or merged? Keep every note somewhere."
+
+[[skip]]
+prompt = "Some of my saved notes say a PR is still open, but I think it merged last week. Can you check which ones are out of date?"
+why = "the memory-audit skill owns checking memories against GitHub or Jira, not index size"

@@ -1,0 +1,10 @@
+# Prompts a user would type. Never name the skill or its slash command.
+[[load]]
+prompt = "My sessions have felt slow and my usage looks high this week. Where is it all going?"
+
+[[load]]
+prompt = "Can you look over my Claude Code setup and tell me what is wasteful or misconfigured?"
+
+[[skip]]
+prompt = "I keep getting asked to approve the same read-only shell commands. Stop the prompts."
+why = "the bundled fewer-permission-prompts or update-config skills own allowlist changes"

@@ -1,0 +1,10 @@
+# Prompts a user would type. Never name the skill or its slash command.
+[[load]]
+prompt = "A reviewer left three comments on my PR 212 asking for changes. Draft my reply to each thread."
+
+[[load]]
+prompt = "PR 212 is finished. Mark it ready and ask Priya to take a look."
+
+[[skip]]
+prompt = "Look over my uncommitted diff for bugs before I commit."
+why = "the bundled code-review skill owns reviewing a local diff"

@@ -1,0 +1,10 @@
+# Prompts a user would type. Never name the skill or its slash command.
+[[load]]
+prompt = "First week at a new job. Which on-call questions do people here keep asking, and could we turn the common ones into something Claude runs for us?"
+
+[[load]]
+prompt = "I want a reusable procedure for the question \"why is this nightly job slow\". Draft it for me and make sure it only reads, never writes."
+
+[[skip]]
+prompt = "Why is the nightly billing job slow this week? Pull the numbers from Prometheus and tell me."
+why = "answering the question itself is plain work, or a skill the forge already drafted"
