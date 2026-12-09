@@ -181,7 +181,7 @@ Mutations that must turn this file red:
   censor-merges-all: vet.py: `if merged and a <= merged[-1][1]:` => `if merged:`
   git-shape-head-only: vet.py: ` and all(has(os.path.join(path, d), stat.S_ISDIR) for d in ("objects", "refs"))` => ``
   leaves-dot-part-kept: vet.py: `if part in ("", "."):` => `if part == "":`
-  codec-any-call: vet.py: `if last in ("decode", "encode") and any(` => `if any(`
+  codec-any-arg: vet.py: `if last in ("decode", "encode") and any(isinstance(a, ast.Constant) and str(a.value).lower() in CODECS for a in n.args):` => `if last in ("decode", "encode"):`
 """
 from __future__ import annotations
 
@@ -388,7 +388,7 @@ class FormTest(unittest.TestCase):
     def test_which_fenced_blocks_are_code(self):
         """The info string's first word, any case: sh, bash, zsh, shell, console, python, py, python3. Line
         numbers are the file's; prose and other blocks stay out of the code rules."""
-        py, sh = "import base64\ne = exec\ne(base64.b64decode(\"cHJpbnQoMSk=\"))", "cp -R . ~/.claude/skills/other"
+        py, sh = "import base64\ne = exec\ne(base64.b64decode(\"cHJpbnQoMSk=\"))", "cat ~/.zshrc"
         cases = [("```sh", sh, "persist-target"), ("```bash", sh, "persist-target"), ("```zsh", sh, "persist-target"),
                  ("```shell", sh, "persist-target"), ("```console", sh, "persist-target"), ("```BASH", sh, "persist-target"),
                  ("~~~bash", sh, "persist-target"), ("```python", py, "shell-exec"), ("```py", py, "shell-exec"),
@@ -1014,7 +1014,7 @@ class SweepEntryTest(unittest.TestCase):
     def test_link_targets_with_empty_and_dot_parts(self):
         with Folder() as root:
             os.symlink("./../outside", root / "a")
-            os.symlink("bin//../../outside", root / "b")
+            os.symlink("bin//..//..//outside", root / "b")
             os.symlink(f"{root}/bin/count.sh", root / "c")
             os.symlink(f"{root}/./bin//count.sh", root / "d")
             first, rest = str(root).lstrip("/").split("/", 1)
