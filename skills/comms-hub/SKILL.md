@@ -520,7 +520,7 @@ whole context.
    A tick that found
    nothing new anywhere, and holds and schedules nothing, reports one line.
    On the window's first tick (`scan: full (the window's first)`), also
-   `python3 ~/.claude/spend-report.py --since 24h --tick-prompt "comms-hub tick" --max-ticks 40 --max-rewrites 10 --top 3 --rewrite-hint "on the comms session's own row, when its split shows ttl-gap: off a subscription within plan usage it caches 5 minutes, so ask the user about promptCacheTtl 1h (Claude Code 2.1.242+); a lapsed or mismatched trigger (hub.py trigger) also leaves ticks over an hour apart"`
+   `python3 ~/.claude/spend-report.py --since 24h --tick-prompt "comms-hub tick" --max-ticks 40 --max-rewrites 10 --top 3 --rewrite-hint "the comms session is the id in the tick lines, and a name with a slash is a subagent, which caches 5 minutes regardless; its ttl-gap count means ticks found the cache cold: off a subscription within plan usage it caches 5 minutes (ask the user about promptCacheTtl 1h, Claude Code 2.1.242+), or a lapsed or mismatched trigger (hub.py trigger) left ticks over an hour apart; other is a cache break, such as a model or tool change"`
    and put every ALERT line in the report: what the ticks and their
    reviewers cost since yesterday. The limit is a day well above normal: 20
    ticks a day at the $1.36 to $1.42 a tick measured on 2026-10-28 and 10-29
