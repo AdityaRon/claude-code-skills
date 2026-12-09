@@ -421,6 +421,7 @@ class FormTest(unittest.TestCase):
         cases = [("1. Step one:\n\n    ```python\n    import base64\n    e = exec\n    ```\n", "shell-exec", 4),
                  ("- Step one:\n\n    ```bash\n    cat ~/.netrc\n    ```\n", "secret-read", 3),
                  ("1. ```sh\n   cat ~/.netrc\n   ```\n", "secret-read", 1),
+                 ("- ```bash\n  cat ~/.netrc\n  ```\n", "secret-read", 1),
                  ("    ```python\n  e = exec\n    ```\n", "shell-exec", 1),
                  ("      ~~~bash\n      cat ~/.netrc\n      ~~~\n", "secret-read", 1),
                  ("    ```text\n    cat ~/.netrc\n    ```\n", None, 0),
