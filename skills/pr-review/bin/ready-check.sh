@@ -82,6 +82,21 @@ if [[ $MARK -eq 1 && -n "$SHA" ]]; then
   BASIS="reviewed:${SHA:0:12}"
 elif [[ $MARK -eq 1 && -n "$KIND" ]]; then
   BASIS="skip:$KIND"; echo "skip kind claimed: $KIND (no review)"
+  if [[ "$KIND" == docs ]]; then
+    BASE=$(gh pr view "$PR" --json baseRefName --jq .baseRefName 2>&1) || { echo "ready-check: gh pr view $PR gave no base: $BASE"; exit 2; }
+    if ! CMP=$(gh api "repos/{owner}/{repo}/compare/$BASE...$HEAD" 2>&1); then
+      echo "ready-check: gh api compare $BASE...$HEAD failed: $CMP"; exit 2
+    fi
+    if ! V=$(printf '%s' "$CMP" | jq -r 'if (.files | type) != "array" then error("no file list") else
+        [.files[].filename | select((split("/") | last | ascii_downcase) as $b
+          | (["skill.md", "claude.md", "agents.md", "gemini.md"] | any(. == $b)) or (split("/") | any(. == ".claude")))]
+        | first // "" end' 2>&1); then
+      echo "ready-check: could not read the compare of $BASE...$HEAD: $V"; exit 2
+    fi
+    if [[ -n "$V" ]]; then
+      echo "NOT READY: --skip-kind docs, and $V is an instruction file, which is code: delegate a review"; RC=1
+    fi
+  fi
 elif [[ $MARK -eq 1 ]]; then
   BASE=$(gh pr view "$PR" --json baseRefName --jq .baseRefName 2>&1) || { echo "ready-check: gh pr view $PR gave no base: $BASE"; exit 2; }
   if ! CMP=$(gh api "repos/{owner}/{repo}/compare/$BASE...$HEAD" 2>&1); then
@@ -198,18 +213,26 @@ if [[ $NOCHECKS -eq 1 ]]; then
 else
   echo "checks: $N read, $SCOPE; $(printf '%s\n' "$BAD" | grep -c . | tr -d ' ') not green, $MISSING required not reported"
 fi
-if [[ $RC -eq 0 && $EXEMPT -eq 1 ]]; then
-  echo "READY (reviewed at ${SHA:0:7}; later commits change only tests or docs: give each changed test's mutation run in the handoff)"
-elif [[ $RC -eq 0 && -n "$SHA" ]]; then
-  echo "READY"
-elif [[ $RC -eq 0 && -n "$BASIS" ]]; then
-  echo "READY (no review: ${BASIS#skip:})"
-elif [[ $RC -eq 0 ]]; then
-  echo "READY (checks only: no --reviewed-sha, so the head was not compared with a review)"
-fi
-# The mark, in the run that compared the head; one line a mark, to count them by.
-# gh has no mark-at-this-sha: a push as it marks is caught by reading the head
-# again, and the PR goes back to draft.
+verdict() {
+  if [[ $RC -eq 0 && $EXEMPT -eq 1 ]]; then
+    echo "READY (reviewed at ${SHA:0:7}; later commits change only tests or docs: give each changed test's mutation run in the handoff)"
+  elif [[ $RC -eq 0 && -n "$SHA" ]]; then
+    echo "READY"
+  elif [[ $RC -eq 0 && -n "$BASIS" ]]; then
+    echo "READY (no review: ${BASIS#skip:})"
+  elif [[ $RC -eq 0 ]]; then
+    echo "READY (checks only: no --reviewed-sha, so the head was not compared with a review)"
+  fi
+}
+LOG="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/logs/pr-ready.log"
+log_row() {   # HEAD BASIS
+  local url
+  url=$(gh pr view "$PR" --json url --jq .url 2>/dev/null)
+  { mkdir -p "$(dirname "$LOG")" && printf '%s\t%s\t%s\t%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${url:-$PR}" "$1" "$2" >> "$LOG"; } 2>/dev/null
+}
+# With --mark the verdict waits for the mark: a READY line beside an undone mark
+# would read as ready. gh has no mark-at-this-sha, so the head is read again.
+[[ $RC -eq 0 && $MARK -eq 1 && "$DRAFT" == true ]] || verdict
 if [[ $RC -eq 0 && $MARK -eq 1 && "$DRAFT" != true ]]; then
   echo "already ready for review: nothing marked"
 elif [[ $RC -eq 0 && $MARK -eq 1 ]]; then
@@ -218,17 +241,23 @@ elif [[ $RC -eq 0 && $MARK -eq 1 ]]; then
   fi
   NOW=$(gh pr view "$PR" --json headRefOid --jq .headRefOid 2>&1)
   if [[ "$NOW" != "$HEAD" ]]; then
-    echo "NOT READY: the head moved to $NOW as it was marked"
-    if OUT=$(gh pr ready "$PR" --undo 2>&1); then echo "back to draft: run it again"
-    else echo "and gh could not put it back to draft ($OUT): run gh pr ready $PR --undo"; exit 2; fi
-    exit 1
+    MOVED=1
+    if ! [[ "$NOW" =~ $FULL_SHA ]]; then
+      echo "ready-check: could not read the head after the mark ($NOW)"; MOVED=0
+    else
+      echo "NOT READY: the head moved to $NOW as it was marked"
+    fi
+    if OUT=$(gh pr ready "$PR" --undo 2>&1); then
+      echo "back to draft: run it again"; [[ $MOVED -eq 1 ]] && exit 1; exit 2
+    fi
+    echo "and gh could not put it back to draft ($OUT): run gh pr ready $PR --undo"
+    log_row "$NOW" "unreviewed:left-ready-after-${HEAD:0:12}" || echo "not logged: $LOG could not be written"
+    exit 2
   fi
+  verdict
   LATE_NOTE=""
   [[ $LATE -eq 1 ]] && LATE_NOTE=", before CI: the handoff owes CI's result at this head"
-  URL=$(gh pr view "$PR" --json url --jq .url 2>/dev/null)
-  LOG="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/logs/pr-ready.log"
-  if ! { mkdir -p "$(dirname "$LOG")" && printf '%s\t%s\t%s\t%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${URL:-$PR}" \
-      "$HEAD" "$BASIS$([[ $LATE -eq 1 ]] && echo ',before-ci')" >> "$LOG"; } 2>/dev/null; then
+  if ! log_row "$HEAD" "$BASIS$([[ $LATE -eq 1 ]] && echo ',before-ci')"; then
     LATE_NOTE="$LATE_NOTE; not logged: $LOG could not be written"
   fi
   echo "MARKED READY ($BASIS$LATE_NOTE)"

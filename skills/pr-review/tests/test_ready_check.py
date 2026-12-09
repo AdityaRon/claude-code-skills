@@ -32,15 +32,21 @@ Mutations (run.py --mutate applies each and expects this file to fail):
     BASIS=skip:none`
   mark-past-not-ready: ready-check.sh: `if [[ $RC -eq 0 && $MARK -eq 1 ]]; then` => `if [[ $MARK -eq 1 ]]; then`
   whole-diverged-dropped: ready-check.sh: `($whole and .status == "diverged")` => `false`
-  delta-reads-docs: ready-check.sh: `jq -r --argjson whole false` => `jq -r --argjson whole true`
+  delta-reads-diverged: ready-check.sh: `jq -r --argjson whole false` => `jq -r --argjson whole true`
   before-ci-not-a-draft: ready-check.sh: `if [[ $BEFORE_CI -eq 1 && "$DRAFT" == true ]]; then
     echo "no checks` => `if [[ $BEFORE_CI -eq 1 ]]; then
     echo "no checks`
   mark-head-unread-after: ready-check.sh: `if [[ "$NOW" != "$HEAD" ]]; then` => `if false; then`
+  docs-claim-unchecked: ready-check.sh: `if [[ "$KIND" == docs ]]; then` => `if false; then`
+  docs-claim-names-unread: ready-check.sh: `or (split("/") | any(. == ".claude"))` => `or false`
+  verdict-before-mark: ready-check.sh: `[[ $RC -eq 0 && $MARK -eq 1 && "$DRAFT" == true ]] || verdict` => `verdict`
+  left-ready-unlogged: ready-check.sh: `log_row "$NOW" "unreviewed:left-ready-after-${HEAD:0:12}" ||` => `false ||`
+  head-after-mark-unchecked: ready-check.sh: `if ! [[ "$NOW" =~ $FULL_SHA ]]; then` => `if false; then`
   mark-not-undone: ready-check.sh: `if OUT=$(gh pr ready "$PR" --undo 2>&1); then` => `if true; then`
   already-ready-marked: ready-check.sh: `if [[ $RC -eq 0 && $MARK -eq 1 && "$DRAFT" != true ]]; then` => `if false; then`
   before-ci-empty-list-unsaid: ready-check.sh: `NOCHECKS=1 LATE=1; return` => `NOCHECKS=1; return`
-  undo-failure-exit-1: ready-check.sh: `run gh pr ready $PR --undo"; exit 2; fi` => `run gh pr ready $PR --undo"; fi`
+  undo-failure-exit-1: ready-check.sh: `log_row "$NOW" "unreviewed:left-ready-after-${HEAD:0:12}" || echo "not logged: $LOG could not be written"
+    exit 2` => `exit 1`
   draft-state-unchecked: ready-check.sh: `[[ "$DRAFT" == true || "$DRAFT" == false ]] ||` => `true ||`
   before-ci-on-a-non-draft: ready-check.sh: `if [[ $BEFORE_CI -eq 1 && "$DRAFT" == true ]]; then
         echo "$n is required` => `if [[ $BEFORE_CI -eq 1 ]]; then
@@ -368,9 +374,14 @@ class Mark(GhFake):
             self.assertEqual((rc, self.marked()), (1, False), (name, out))
 
     def test_docs_mark_with_no_review_only_as_a_claim(self):
-        rc, out = self.run_it("--mark", "--skip-kind", "docs", compare=delta("docs/guide.md"))
+        rc, out = self.run_it("--mark", "--skip-kind", "docs", compare=delta("docs/guide.md", "sub/README.md"))
         self.assertEqual((rc, self.marked()), (0, True), out)
         self.assertEqual(self.ready_log()[0][3], "skip:docs")
+        for f in ("skills/x/SKILL.md", "docs/CLAUDE.md", "Agents.md", ".claude/rules/a.md"):
+            self.log.write_text("")
+            rc, out = self.run_it("--mark", "--skip-kind", "docs", compare=delta("docs/guide.md", f))
+            self.assertEqual((rc, self.marked()), (1, False), (f, out))
+            self.assertIn(f"{f} is an instruction file", out)
 
     def test_a_skip_kind_is_a_logged_claim(self):
         rc, out = self.run_it("--mark", "--skip-kind", "pin", compare=delta("config/skills.pin"))
@@ -412,10 +423,22 @@ class Mark(GhFake):
         self.assertIn("pr ready 17 --undo", self.log.read_text())
         self.assertIn("back to draft: run it again", out)
         self.assertEqual(self.ready_log(), [])
+        self.assertFalse([ln for ln in out.splitlines() if ln.startswith("READY")], "no READY beside an undone mark")
         rc, out = self.run_it("--mark", "--reviewed-sha", HEAD, flip="d" * 40, undo_rc=1)
         self.assertEqual(rc, 2, "left ready at a head no review read: an error, not a wait")
         self.assertIn("could not put it back to draft", out)
         self.assertIn("run gh pr ready 17 --undo", out)
+        self.assertFalse([ln for ln in out.splitlines() if ln.startswith("READY")], out)
+        self.assertEqual([r[2:] for r in self.ready_log()], [["d" * 40, "unreviewed:left-ready-after-aaaaaaaaaaaa"]],
+                         "the mark that stands is the one to count")
+
+    def test_a_head_it_cannot_read_after_the_mark_goes_back_to_draft(self):
+        rc, out = self.run_it("--mark", "--reviewed-sha", HEAD, flip="HTTP 502")
+        self.assertEqual(rc, 2, out)
+        self.assertIn("could not read the head after the mark", out)
+        self.assertNotIn("the head moved to HTTP", out)
+        self.assertIn("pr ready 17 --undo", self.log.read_text())
+        self.assertEqual(self.ready_log(), [])
 
     def test_a_pr_already_ready_is_not_marked_again(self):
         rc, out = self.run_it("--mark", "--reviewed-sha", HEAD, draft="false")
