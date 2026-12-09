@@ -85,6 +85,9 @@ Mutations (run.py --mutate applies each and expects this file to fail):
   failed-head-read: hub.py: `f.seek(max(0, size - TAIL_BYTES))
                 data = f.read()` => `f.seek(0)
                 data = f.read(TAIL_BYTES)`
+  failed-whole-file-read: hub.py: `f.seek(max(0, size - TAIL_BYTES))
+                data = f.read()` => `f.seek(0)
+                data = f.read()`
   failed-window-64k: hub.py: `TAIL_BYTES = 8 * 1024 * 1024` => `TAIL_BYTES = 64 * 1024`
   failed-stops-at-a-quote: hub.py: `d, i = None, data.rfind(pb, 0, start)` => `d, i = None, -1`
   failed-deep-row-crashes: hub.py: `        return json.loads(line)
@@ -603,7 +606,7 @@ class TickFailed(unittest.TestCase):
 
     def test_rows_of_a_megabyte_between_the_prompt_and_the_error_are_read_past(self):
         """A turn writes request and attachment rows before its reply: up to ~1 MB a
-        row on one machine, past the 64 KB first read here."""
+        row on one machine, past the 64 KB this read began with."""
         blob = {"type": "api-request-blob", "timestamp": "2026-10-21T16:38:00Z", "blob": "x" * 1_100_000}
         self.transcript([fired("2026-10-21T16:38:00Z"), blob, blob, api_error("2026-10-21T16:38:01Z")])
         self.assertEqual(self.failed(), "09:38 tick failed: Login expired · Please run /login")
@@ -613,6 +616,15 @@ class TickFailed(unittest.TestCase):
         self.transcript([fired("2026-10-21T16:38:00Z"), api_error("2026-10-21T16:38:01Z")], first=big)
         with mock.patch.object(hub, "TAIL_BYTES", 4096):
             self.assertEqual(self.failed(), "09:38 tick failed: Login expired · Please run /login")
+
+    def test_a_prompt_before_the_window_is_not_read_for(self):
+        """The read is bounded: while a tick is due it runs each minute."""
+        after = json.dumps({"type": "attachment", "x": "y" * 8000}) + "\n"
+        p = self.transcript([fired("2026-10-21T16:38:00Z"), api_error("2026-10-21T16:38:01Z")])
+        with p.open("a") as f:
+            f.write(after)
+        with mock.patch.object(hub, "TAIL_BYTES", 4096):
+            self.assertEqual(self.failed(), "")
 
     def test_a_row_that_cannot_be_read_skips_itself(self):
         """Nested too deep to parse, not an object, or holding the prompt as a list

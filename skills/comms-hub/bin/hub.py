@@ -561,8 +561,8 @@ def tick_prompt_row(d, prompt: str) -> bool:
 
 # How much of a session transcript's end is searched for its newest tick prompt.
 # A turn writes request and attachment rows between its prompt and its reply: on
-# one machine (12-09) they ran to ~1 MB a row, and 493 of 1,435 prompts had over
-# 63 KB before their request row. Only the prompt row and what follows it parse.
+# one machine (12-09) 497 of 1,445 typed prompts had over 63 KiB before their
+# first reply row, and the most was 1.2 MB. Only the prompt row and after parse.
 TAIL_BYTES = 8 * 1024 * 1024
 
 
@@ -586,7 +586,8 @@ def api_error_text(d: dict) -> str | None:
 def failed_tick(root: Path, after: dt.datetime, prompt: str = "comms-hub tick") -> tuple[dt.datetime, str] | None:
     """(when, what Claude Code said) for a tick after `after` whose turn ended on
     an API error reply, else None: each session transcript written since `after`
-    is asked for its newest tick, and the newest of those that failed is said. A
+    is asked for its newest tick in its last TAIL_BYTES, and the newest of those
+    that failed is said; a turn that wrote more after its prompt says nothing. A
     tick Claude Code cannot send (an expired login, a rate limit) gets that reply
     in the model's place, so it logs nothing and read as a tick missed with no
     reason. A reply after the error (a retry that went through) clears it."""

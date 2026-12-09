@@ -46,8 +46,9 @@ let shown = 0
 let minutes = 0
 let checking = false
 // A tick failed at the last read: notified at the first, and again only after
-// a read with none. A reload starts it over, so one still failing is said again.
-let failing = false
+// a read with none, which takes it back. Unknown after a reload: one still
+// failing is said again, and a clean read takes back what may be out.
+let failing: boolean | undefined
 
 async function script($: EngineInterface, name: string, args: string[], timeoutMs: number) {
   const bin = `${$.plugin.root}/../bin`
@@ -129,10 +130,16 @@ async function refresh($: EngineInterface): Promise<Snapshot> {
   // one may be looking at the pane: the first is said as a notification too.
   if (!next.problem && next.panel) {
     const failed = next.panel.failed ?? ''
-    if (failed && !failing) void $.ui.notify(failed, { title: 'Comms', key: 'tick-failed' }).catch(() => undefined)
-    // Fixed: a host that holds it (the phone app) takes it back.
-    else if (!failed && failing) void $.ui.cancelNotify('tick-failed').catch(() => undefined)
+    const was = failing
     failing = failed !== ''
+    // An engine without one of these throws where it is called, before any catch.
+    try {
+      if (failed && was !== true) void $.ui.notify(failed, { title: 'Comms', key: 'tick-failed' }).catch(() => undefined)
+      // Fixed: a host that holds it (the phone app) takes it back.
+      else if (!failed && was !== false) void $.ui.cancelNotify('tick-failed').catch(() => undefined)
+    } catch {
+      // the pane still says it
+    }
   }
   return next
 }

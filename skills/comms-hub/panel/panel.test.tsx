@@ -229,6 +229,17 @@ test('a tick that failed leads the foot in amber, and is notified once until a r
   expect([notes, takenBack]).toEqual([[FAILED, '10:08 tick failed: Rate limited'], ['tick-failed']])
 })
 
+// A reload forgets whether a notification is out: the first clean read takes it back, once.
+test('the first clean read takes back a notification that may be out, once', async ($, on) => {
+  world(on)
+  const takenBack: string[] = []
+  on('ui.cancelNotify', (_, e) => { takenBack.push(e.key); return { value: { isSent: true } } })
+  await $.command.run({ command: 'comms', args: '' })
+  await $.command.run({ command: 'comms', args: '' })
+
+  expect(takenBack).toEqual(['tick-failed'])
+})
+
 test('a tick that failed leads the phone status line and the /comms text', async ($, on) => {
   world(on, { now: json({ ...PANEL, failed: FAILED }) }, { isPlaced: false, reason: 'no dock' }, ['terminal', 'mobile'])
   const statuses: (string | undefined)[] = []
