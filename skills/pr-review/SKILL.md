@@ -158,8 +158,8 @@ description: How to write, return or delegate a PR review, answer review comment
   green or each red one explained in the handoff. Mark with
   `bash ~/.claude/skills/pr-review/bin/ready-check.sh <PR> --reviewed-sha <sha> --mark`:
   it runs `gh pr ready` itself on READY. Never run `gh pr ready` yourself,
-  nor from a loop that waits for CI (the harness's pr-guard denies it where
-  installed). Without `--reviewed-sha`, `--mark` marks only added test
+  nor from a loop that waits for CI: no guard denies it, so this rule is
+  the gate. Without `--reviewed-sha`, `--mark` marks only added test
   lines and the top-level README/CHANGELOG; docs, comments, generated
   files or a pin are claimed with `--skip-kind docs|comments|generated|pin`,
   and logged: a claim is your word, so never one for a diff with a prompt

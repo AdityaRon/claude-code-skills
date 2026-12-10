@@ -238,9 +238,12 @@ elif [[ $RC -eq 0 && $MARK -eq 1 ]]; then
     fi
     echo "and gh could not put it back to draft ($OUT): run gh pr ready $PR --undo"
     # The mark stands: logged as one, its head the one read, or the one compared.
-    CI=""; [[ $LATE -eq 1 ]] && { CI=",before-ci"; echo "(before CI: the handoff owes CI's result)"; }
-    if [[ $MOVED -eq 1 ]]; then ROW=("$NOW" "unreviewed:$BASIS$CI,moved-from-${HEAD:0:12}")
-    else ROW=("$HEAD" "unread:$BASIS$CI,head-unread-after-mark"); fi
+    # Not CI: CI runners export it, and gh reads it.
+    LATE_TAG=""; [[ $LATE -eq 1 ]] && { LATE_TAG=",before-ci"; echo "(before CI: the handoff owes CI's result)"; }
+    if [[ $MOVED -eq 1 ]]; then
+      echo "(CI was not read at $NOW: the handoff owes its result there)"
+      ROW=("$NOW" "unreviewed:$BASIS$LATE_TAG,ci-unread,moved-from-${HEAD:0:12}")
+    else ROW=("$HEAD" "unread:$BASIS$LATE_TAG,head-unread-after-mark"); fi
     log_row "${ROW[@]}" || echo "not logged: $LOG could not be written"
     exit 2
   fi
