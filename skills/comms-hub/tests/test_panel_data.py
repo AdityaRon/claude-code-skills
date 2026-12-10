@@ -32,6 +32,7 @@ Mutations (run.py --mutate applies each and expects this file to fail):
   needs-reason-hidden: hub.py: `"note": "needs your go" + (f" ({why})" if why else "")` => `"note": "needs your go"`
   needs-reason-unclipped: hub.py: `why = clip(h.get("reason", ""), REASON_MAX)` => `why = h.get("reason", "").strip()`
   needs-reason-colon: hub.py: `(f" ({why})" if why else "")` => `(f": {why}" if why else "")`
+  held-reason-clipped: hub.py: `held.append({**row, "reason": h.get("reason", "")})` => `held.append({**row, "reason": clip(h.get("reason", ""), REASON_MAX)})`
   needs-unsorted: hub.py: `rows.sort(key=lambda r: (not r["needs"], r["group"] != "reviewing", short_ref(cfg, r["ref"])))` => `rows.sort(key=lambda r: short_ref(cfg, r["ref"]))`
   repo-needs-uncounted: hub.py: `c[0] += r["needs"]` => `pass`
   old-file-live: hub.py: `stale = written is None or bool(second and second + lag + LATE_GRACE <= now()) \` => `stale = written is None or False \`
@@ -323,7 +324,7 @@ class Panel(unittest.TestCase):
         self.assertEqual(notes, {"Carol, could you review #14?": "needs your go", "Shipped.": "needs your go (send denied)"})
 
     def test_a_long_reason_is_clipped_as_a_note_and_whole_on_the_held_list(self):
-        why = "the user asked to hold this until the release notes are out, " * 3
+        why = ("the user asked to hold this until the release notes are out, " * 3).strip(" ,")
         with Env(config=NAMES, now=NOW) as env:
             self.build(env)
             held = env.state / "held"
