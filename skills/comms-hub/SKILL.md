@@ -389,10 +389,11 @@ whole context.
    its link, what changed, and what is asked of it, and ending with this line
    as written (the REPLY line), since every peer message wakes this whole
    context and 63 of 70 once led to no send, route or spawn: `Reply only with
-   a draft, a correction to a pending draft, the user's word on one, or "not
-   mine". Close anything else yourself with hub.py returned (slack-draft).`
-   A correction or the user's word is handled when it comes (step 4 and the
-   hard rules). A "not mine": close that peer's row for it (CLOSE, below),
+   a draft, a correction to a pending draft, that the user wants to see one
+   first, or "not mine". Send one the user approved in your session yourself,
+   and close anything else with hub.py returned (slack-draft).`
+   A correction or the user's wish to see one is handled when it comes (step
+   4 and the hard rules). A "not mine": close that peer's row for it (CLOSE, below),
    then route the item again from this step, to the session the peer named
    if ListAgents lists it. CLOSE: `PY B/hub.py returned <the peer> <link>`,
    the link the item was routed under (its `routed` row's `--ref`). A row
@@ -467,9 +468,11 @@ whole context.
      Add `reason: <why, in words>` to the header, and `needs: user` when it
      waits for the user's own go: the panel shows those under Needs you, the
      rest under Held. `--record-sent` moves each held file the send covers
-     (its thread, a message it answers, or the same message) to `sent/` and
-     says so (a held reply once stayed under Held after it went out); delete
-     one returned to the peer. A peer's "send as is" for a draft held on
+     to `sent/` and says so (a held reply once stayed under Held after it
+     went out): the same message, or one for its thread or a message it
+     answers that is the sender's own (its `from:` is `--peer`, or both are
+     unnamed) or that `--merges` named. It names each other one it kept,
+     still to send. Delete one returned to the peer. A peer's "send as is" for a draft held on
      `fold-in: expected` releases it: verify, gate and send it as any draft.
    - While step 1's header prints `scheduled-pending:` above 0, every tick:
      `PY B/check_draft.py --scheduled`, then gate each pending message's copy

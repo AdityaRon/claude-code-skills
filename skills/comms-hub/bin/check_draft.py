@@ -413,9 +413,9 @@ def gate(args, cfg, gh) -> int:
              "post_at": post.isoformat() if post else None, "prs": lines, "asks": args.asks,
              "answers": args.answers}
     head = hub._draft(args.file)
-    # Where it goes and who sends it: two sessions now send (a peer sends what the
-    # user approved in it), and --assert-fresh compares their passes.
-    stamp.update(channel=(head.get("to", "").split() or [""])[0], sender=head.get("from", "").strip(),
+    # Where it goes: two sessions now send (a peer sends what the user approved
+    # in it), and --assert-fresh compares their passes.
+    stamp.update(channel=(head.get("to", "").split() or [""])[0],
                  merges=[os.path.basename(m) for m in args.merges])
     regate_of = mark_regate(cfg, args.file, True)
     if regate_of:
@@ -487,9 +487,10 @@ def keep_sent(cfg, path) -> None:
 
 
 def same_place(a: dict, b: dict) -> bool:
-    """One target, in one channel where both records know theirs."""
+    """One target. A reply's is its parent ts, however `to:` spells the channel;
+    a top-level one is in one channel where both records know theirs."""
     return a.get("target") == b.get("target") and (
-        not a.get("channel") or not b.get("channel") or a["channel"] == b["channel"])
+        a.get("target") != "top-level" or not a.get("channel") or not b.get("channel") or a["channel"] == b["channel"])
 
 
 def clash(cfg, stamp: dict, own, max_age: int) -> str:
@@ -557,7 +558,9 @@ def record_sent(args, cfg) -> int:
         print("FAIL: a reply is confirmed by its parent's reply count: re-read the thread and pass "
               "--replies BEFORE AFTER (the send tool says OK either way); nothing recorded")
         return 1
-    if args.replies:
+    if args.replies and stamp["send"] == "schedule":
+        print("note: --replies is not read for a scheduled message: its count cannot move before it posts")
+    elif args.replies:
         before, after = args.replies
         if after <= before:
             print(f"FAIL: the parent's reply count did not move ({before} -> {after}): the reply did not land "
@@ -657,8 +660,9 @@ def note_owner(args, cfg, stamp: dict, channel: str) -> None:
 def covered(cfg, stamp: dict, data: bytes, sender: str, kept: list) -> list:
     """The held drafts a send covers: any whose message is these bytes, and each
     held for the thread a reply went to or one it answers that is the sender's
-    own, has no `from:`, or was merged (--merges). A held reply once stayed under
-    Held after it went out; another session's goes in `kept`, still to send."""
+    own (its `from:` is the sender, or both are unnamed) or was merged (--merges).
+    A held reply once stayed under Held after it went out; another session's goes
+    in `kept`, still to send: a peer's send once released one it never carried."""
     held = hub.state_dir(cfg) / "held"
     reply = stamp["target"].startswith("reply:")
     threads = {stamp["target"].split(":", 1)[1], *(stamp.get("answers") or [])} if reply else set()
@@ -670,7 +674,7 @@ def covered(cfg, stamp: dict, data: bytes, sender: str, kept: list) -> list:
         if message(h)[0] == data:
             out.append(h)
         elif thread in threads:
-            (out if not owner or owner == sender or h.name in (stamp.get("merges") or []) else kept).append(h)
+            (out if owner == sender or h.name in (stamp.get("merges") or []) else kept).append(h)
     return out
 
 

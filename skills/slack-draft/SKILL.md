@@ -69,10 +69,14 @@ the user says go:
    `post_at` epoch and `thread_ts`. The tools are the state dir's
    `preflight.json` `slack_send` and `slack_schedule`; load them with
    ToolSearch. STALE says why (the same words already went there, or another
-   session's pass into the thread is unsent): never send past it.
+   session's pass into the thread is unsent): never send past it. Words you
+   mean to repeat read as already sent: change them.
 5. Confirm and record it as the comms-hub skill's step 4 does: re-read the
    thread's reply count (top-level: the channel's first page, for its ts), then
-   `PY B/check_draft.py <file> --record-sent <ts or permalink, or scheduled id> --replies <before> <after> --context "<who asked what>" --peer <your session>`.
+   `PY B/check_draft.py <file> --record-sent <ts or permalink> --replies <before> <after> --context "<who asked what>" --peer <your session>`.
+   A scheduled one: its scheduled id, no `--replies` (the count cannot move
+   before it posts), and `--post-at HH:MM` if you scheduled it later than the
+   gate said; the comms session's tick then checks it again before it posts.
    That logs it on the comms panel, makes you the owner of the thread's
    replies, and releases what the comms session held from you for the thread.
    Then close the item it routed you, if any:
@@ -81,9 +85,12 @@ the user says go:
 Denied by the classifier: never retry or reword it. Copy the draft into the
 state dir as `held/<your session>-<thread ts, or the channel id>.md`, adding
 `reason: send denied` and `needs: user` to its header; log it
-(`PY B/hub.py log --kind held --needs-user --who <your session> --ref <link> "<what, in words>"`)
-and tell the user. Only a new go typed in this session sends it, once; the
-comms session never does. A draft already with the comms session: send it
+(`PY B/hub.py log --kind held --needs-user --who <your session> --ref <link> "<what, in words>"`,
+which prints its row id) and tell the user. Only a new go typed in this
+session sends it, once; the comms session never does. Once it is sent, close
+that row: `PY B/hub.py log --kind answered --corrects <its id> "sent on the user's go"`.
+No Slack send or schedule tool loads in this session: send nothing, and tell
+the user they can give the go in the comms session instead. A draft already with the comms session: send it
 `drop it` before you gate your own. `fold-in: expected`: hold it here until
 the rest comes; new words need a new go. The comms session still checks a
 scheduled message again before it posts, and withdraws one whose claim moved.
@@ -101,7 +108,8 @@ cost about a quarter of its reads. Send it only:
 - that the user wants to see a draft it holds first, in their own words (the
   comms session puts that to the user, since only the user's own words to it
   hold a send). The user's approval of one it holds makes it yours to send:
-  gate and send it yourself, and your record releases its copy;
+  send the comms session `drop it` for that draft, then gate and send it
+  yourself;
 - `not mine` with the item's link, when it routed you something another
   session owns;
 - an answer to a question it asked you.

@@ -83,8 +83,19 @@ Mutations (run.py --mutate applies each and expects this file to fail):
   held-answers-ignored: check_draft.py: `"answers": args.answers}` => `}`
   held-any-thread: check_draft.py: `elif thread in threads:` => `elif True:`
   held-same-bytes-ignored: check_draft.py: `if message(h)[0] == data:` => `if False:`
-  held-of-others-released: check_draft.py: `(out if not owner or owner == sender or h.name in (stamp.get("merges") or []) else kept)` => `out`
-  held-unowned-kept: check_draft.py: `(out if not owner or owner == sender` => `(out if owner == sender`
+  held-of-others-released: check_draft.py: `(out if owner == sender or h.name in (stamp.get("merges") or []) else kept)` => `out`
+  held-unowned-by-anyone: check_draft.py: `(out if owner == sender or` => `(out if not owner or owner == sender or`
+  held-own-kept: check_draft.py: `(out if owner == sender or h.name` => `(out if h.name`
+  merges-path-kept: check_draft.py: `merges=[os.path.basename(m) for m in args.merges])` => `merges=list(args.merges))`
+  scheduled-count-checked: check_draft.py: `if args.replies and stamp["send"] == "schedule":` => `if False:`
+  reply-channel-compared: check_draft.py: `a.get("target") != "top-level" or not a.get("channel")` => `not a.get("channel")`
+  half-record-crashes: check_draft.py: `            s = json.loads(q.read_text())
+        except (OSError, ValueError):
+            continue
+        if not same_place` => `            s = json.loads(q.read_text())
+        except OSError:
+            continue
+        if not same_place`
   held-merges-ignored: check_draft.py: `or h.name in (stamp.get("merges") or [])` => ``
   merges-unrecorded: check_draft.py: `merges=[os.path.basename(m) for m in args.merges])` => `merges=[])`
   held-peer-flag-ignored: check_draft.py: `covered(cfg, stamp, data, (args.peer or hub._draft(args.file).get("from", "")).strip(), kept)` => `covered(cfg, stamp, data, hub._draft(args.file).get("from", "").strip(), kept)`
@@ -1015,18 +1026,47 @@ class TwoSenders(unittest.TestCase):
             rc, out = gate_file(a, "--record-sent", "1761044400.000200", "--replies", "3", "4")
             self.assertEqual(rc, 0, out)
             self.assertIn(f"released held/app-{T}.md", out)
-            self.assertIn(f"released held/old-{T}.md", out, "one with no from: is anyone's, as before")
+            self.assertIn(f"kept held/old-{T}.md", out, "one with no from: is comms' own: a peer's send never carried it")
             self.assertIn(f"kept held/ops-{T}.md: another session's draft for this thread", out)
             b = draft(env, "b.md", f"chan-one reply {T}", "both halves\n", sender="comms")
-            gate_file(b, "--reply", T, "--merges", f"ops-{T}.md", gh=fake(), now=LATER)
+            gate_file(b, "--reply", T, "--merges", f"old-{T}.md", str(env.state / "held" / f"ops-{T}.md"), gh=fake(), now=LATER)
             rc, out = gate_file(b, "--record-sent", "1761044500.000300", "--replies", "4", "5", now=LATER)
             self.assertIn(f"released held/ops-{T}.md", out)
+            self.assertIn(f"released held/old-{T}.md", out)
             # These bytes, from another session: they went out, whoever sent them.
             c = draft(env, "c.md", f"chan-one reply {T2}", "same words\n")
             gate_file(c, "--reply", T2, gh=fake(), now=LATER)
             rc, out = gate_file(c, "--record-sent", "1761044600.000400", "--replies", "1", "2", now=LATER)
             self.assertIn(f"released held/dev-{T2}.md", out)
             self.assertEqual(list((env.state / "held").iterdir()), [])
+
+    def test_a_reply_thread_is_its_parent_however_to_spells_the_channel(self):
+        with Env() as env:
+            a = draft(env, "a.md", f"#eng reply {T}", "ok\n")
+            gate_file(a, "--reply", T, gh=fake())
+            self.assertEqual(gate_file(a, "--record-sent", "1761044400.000200", "--replies", "3", "4")[0], 0)
+            b = draft(env, "b.md", f"C0123ENG01 reply {T}", "ok\n", sender="comms")
+            gate_file(b, "--reply", T, gh=fake(), now=LATER)
+            rc, out = gate_file(b, "--assert-fresh", now=LATER)
+            self.assertEqual(rc, 1, out)
+            self.assertIn("already went", out)
+
+    def test_a_peers_scheduled_reply_records_with_its_counts_and_is_rechecked(self):
+        # slack-draft's step 5 gives the counts; a scheduled reply's cannot move before it posts.
+        with Env() as env:
+            a = draft(env, "a.md", f"chan-one reply {T}", "ok\n")
+            self.assertIn("send: schedule", gate_file(a, "--reply", T, gh=fake(), now=EVENING)[1])
+            rc, out = gate_file(a, "--record-sent", "Q0009", "--replies", "3", "3", "--peer", "app", now=EVENING)
+            self.assertEqual(rc, 0, out)
+            self.assertIn("--replies is not read for a scheduled message", out)
+            self.assertIn("scheduled: 1 pending", gate(env, None, "--scheduled", now=EVENING)[1])
+
+    def test_a_half_written_record_stops_no_send(self):
+        with Env() as env:
+            a = draft(env, "a.md", f"chan-one reply {T}", "ok\n")
+            gate_file(a, "--reply", T, gh=fake())
+            (env.state / "gate" / "zz-half.json").write_text('{"target": "rep')
+            self.assertEqual(gate_file(a, "--assert-fresh")[0], 0)
 
     def test_a_send_with_no_header_is_its_peer_flags(self):
         with Env() as env:
