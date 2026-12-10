@@ -7,10 +7,15 @@ Mutations (run.py --mutate applies each and expects this file to fail):
   undone-3min: ready_audit.py: `UNDONE = dt.timedelta(minutes=2)` => `UNDONE = dt.timedelta(minutes=3)`
   any-actor: ready_audit.py: `and actor == viewer and` => `and`
   window-at-start: ready_audit.py: `at >= start - ROW_AFTER:` => `at >= start:`
-  pre-window-kept: ready_audit.py: `            if e["at"] < start:   # before the window, and no row of it claims it
-                continue` => `            pass`
-  row-reused: ready_audit.py: `            if i in used or not` => `            if not`
-  no-bare-match: ready_audit.py: ` or (not r["pr"].startswith("https://") and r["head"] in e["oids"])` => ``
+  pre-window-kept: ready_audit.py: `        if e["at"] < start:   # before the window, and no row of it claims it` => `        if False:`
+  row-reused: ready_audit.py: `fits = [j for j, e in enumerate(events) if j not in owner.values() and claims(r, e)]` => `fits = [j for j, e in enumerate(events) if claims(r, e)]`
+  row-to-the-earliest: ready_audit.py: `owner[i] = max(before, key=lambda j: events[j]["at"]) if before else` => `owner[i] = min(fits, key=lambda j: events[j]["at"]) if before else`
+  bare-number-unchecked: ready_audit.py: ` and (n is None or e["url"].rstrip("/").rsplit("/", 1)[-1] == n)` => ``
+  undone-by-anyone: ready_audit.py: `if k == "ConvertToDraftEvent" and who == viewer)` => `if k == "ConvertToDraftEvent")`
+  bare-near-unsaid: ready_audit.py: `        if near:` => `        if False:`
+  search-from-the-date: ready_audit.py: `updated:>={start - ROW_AFTER:{STAMP}}` => `updated:>={start:%Y-%m-%d}`
+  url-case-kept: ready_audit.py: `return url.strip().rstrip("/").lower()` => `return url`
+  no-bare-match: ready_audit.py: `    return row["head"] in e["oids"] and` => `    return False and`
   opened-ready-off: ready_audit.py: `if when(pr["createdAt"]) >= start and` => `if False and`
   opened-ready-any-time: ready_audit.py: `if when(pr["createdAt"]) >= start and` => `if`
   events-not-truncated: ready_audit.py: `if pr["timelineItems"]["filteredCount"] > len(items):` => `if False:`
@@ -24,6 +29,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -99,7 +105,7 @@ class ReadyAuditTest(unittest.TestCase):
                "FAKE_PAGES": str(self.dir / "pages.json"), "CLAUDE_CONFIG_DIR": str(self.dir)}
         if fail:
             env["FAKE_FAIL"] = "1"
-        p = subprocess.run(["python3", str(SCRIPT), *args], capture_output=True, text=True, env=env, timeout=30)
+        p = subprocess.run([sys.executable, str(SCRIPT), *args], capture_output=True, text=True, env=env, timeout=30)
         return p.returncode, p.stdout + p.stderr
 
     def count(self, out: str, label: str) -> int:
@@ -134,6 +140,19 @@ class ReadyAuditTest(unittest.TestCase):
                               rows)
         self.assertEqual(self.counts(out), (2, 1, 0, 1, 0, 1), "a row 5 min 1 s after matches nothing")
 
+    def listed(self, out: str, label: str) -> list:
+        lines, got = out.splitlines(), []
+        i = next(k for k, ln in enumerate(lines) if ln.strip().startswith(label))
+        for ln in lines[i + 1:]:
+            if not ln.startswith("    "):
+                break
+            got.append(ln.strip())
+        return got
+
+    def test_one_event_takes_one_row(self):
+        rc, out = self.run_it([page(pr(A, [ready("2026-12-10T10:00:29Z")]))], FIRST + row("2026-12-10T10:01:00Z"))
+        self.assertEqual(self.counts(out), (1, 1, 0, 0, 0, 1), out)
+
     def test_one_row_matches_one_event(self):
         rc, out = self.run_it([page(pr(A, [ready("2026-12-10T10:00:29Z"), draft("2026-12-10T10:00:40Z", OTHER),
                                            ready("2026-12-10T10:00:50Z")]))])
@@ -142,14 +161,51 @@ class ReadyAuditTest(unittest.TestCase):
     def test_ready_then_draft_within_two_minutes_with_no_row_is_undone(self):
         rc, out = self.run_it([page(pr(A, [ready("2026-12-10T10:00:29Z")]),
                                     pr(B, [ready("2026-12-10T12:00:00Z"), draft("2026-12-10T12:02:00Z"),
-                                           ready("2026-12-10T13:00:00Z"), draft("2026-12-10T13:02:01Z")]))])
-        self.assertEqual(self.counts(out), (3, 1, 1, 1, 0, 0), out)
+                                           ready("2026-12-10T13:00:00Z"), draft("2026-12-10T13:02:01Z"),
+                                           ready("2026-12-10T14:00:00Z"), draft("2026-12-10T14:01:30Z", OTHER)]))])
+        self.assertEqual(self.counts(out), (4, 1, 1, 2, 0, 0), "a draft by another account is no undo of ours")
+
+    def test_a_row_goes_to_the_latest_event_before_it(self):
+        rows = FIRST + row("2026-12-10T12:01:05Z", B)
+        rc, out = self.run_it([page(pr(A, [ready("2026-12-10T10:00:29Z")]),
+                                    pr(B, [ready("2026-12-10T12:00:00Z"), draft("2026-12-10T12:00:05Z"),
+                                           ready("2026-12-10T12:01:00Z")]))], rows, "--list")
+        self.assertEqual(self.counts(out), (3, 2, 1, 0, 0, 0), "the undone mark must not take its re-run's row")
+        rows = FIRST + row("2026-12-10T10:00:45Z", B)
+        rc, out = self.run_it([page(pr(A, [ready("2026-12-10T10:00:29Z")]),
+                                    pr(B, [ready("2026-12-10T09:56:00Z"), draft("2026-12-10T09:57:00Z", OTHER),
+                                           ready("2026-12-10T10:00:40Z")]))], rows)
+        self.assertEqual(self.counts(out), (2, 2, 0, 0, 0, 0), "the event before the window keeps no row of it")
 
     def test_a_bare_number_row_matches_by_a_commit_of_the_pr(self):
         rows = FIRST + row("2026-12-10T12:00:10Z", "2", "b" * 40) + row("2026-12-10T12:00:20Z", "2", "c" * 40)
         rc, out = self.run_it([page(pr(A, [ready("2026-12-10T10:00:29Z")]),
                                     pr(B, [ready("2026-12-10T12:00:00Z")], oids=("b" * 40,)))], rows)
         self.assertEqual(self.counts(out), (2, 2, 0, 0, 0, 1), out)
+        rows = FIRST + row("2026-12-10T12:00:10Z", "#2", "b" * 40) + row("2026-12-10T13:00:10Z", "fix-x", "e" * 40)
+        rc, out = self.run_it([page(pr(A, [ready("2026-12-10T10:00:29Z"), ready("2026-12-10T12:00:01Z")],
+                                       oids=("a" * 40, "b" * 40)),
+                                    pr(B, [ready("2026-12-10T12:00:00Z")], oids=("b" * 40,)),
+                                    pr("https://github.com/o/r/pull/3", [ready("2026-12-10T13:00:00Z")],
+                                       oids=("e" * 40,)))], rows, "--list")
+        self.assertEqual(self.counts(out), (4, 3, 0, 1, 0, 0), "#2's row is pull/2's, not pull/1's; a branch row by sha")
+        self.assertEqual(self.listed(out, "no row on this machine"), [A], out)
+
+    def test_a_bare_row_its_event_cannot_claim_is_named_not_silent(self):
+        rows = FIRST + row("2026-12-10T12:00:10Z", "2", "b" * 40)
+        rc, out = self.run_it([page(pr(A, [ready("2026-12-10T10:00:29Z")]),
+                                    pr(B, [ready("2026-12-10T12:00:00Z")], oids=("f" * 40,)))], rows)
+        self.assertEqual(self.counts(out), (2, 1, 0, 1, 0, 1), out)
+        self.assertIn(f"{B}: a row gh gave no url for is in this event's window, unmatched: its head is not among", out)
+        rc, out = self.run_it([page(pr(A, [ready("2026-12-10T10:00:29Z")]),
+                                    pr(B, [ready("2026-12-10T12:00:00Z")], oids=("f" * 40,), n_commits=250))], rows)
+        self.assertIn("its head is past the last 100 commits read", out)
+
+    def test_a_url_row_matches_whatever_its_case_or_trailing_slash(self):
+        rows = FIRST + row("2026-12-10T12:00:10Z", B.upper().replace("HTTPS", "https") + "/")
+        rc, out = self.run_it([page(pr(A, [ready("2026-12-10T10:00:29Z")]), pr(B, [ready("2026-12-10T12:00:00Z")]))],
+                              rows)
+        self.assertEqual(self.counts(out), (2, 2, 0, 0, 0, 0), out)
 
     def test_only_this_accounts_events_in_the_window_count(self):
         rc, out = self.run_it([page(pr(A, [ready("2026-12-10T10:00:29Z"), ready("2026-12-10T11:00:00Z", OTHER)]),
@@ -185,7 +241,7 @@ class ReadyAuditTest(unittest.TestCase):
 
     def test_the_search_starts_at_the_first_row_and_since_only_narrows_it(self):
         rc, out = self.run_it([page()])
-        self.assertIn("updated:>=2026-12-10", self.log.read_text())
+        self.assertIn("updated:>=2026-12-10T09:55:30Z", self.log.read_text(), "5 min before the first row")
         rc, out = self.run_it([page()], None, "--since", "2026-12-09")
         self.assertEqual(rc, 2, out)
         self.assertIn("before this machine's first row", out)

@@ -78,6 +78,23 @@ def norm(url: str) -> str:
     return url.strip().rstrip("/").lower()
 
 
+def bare_number(arg: str) -> str | None:
+    """The PR number a bare row names (12 or #12), or None for a branch name."""
+    a = arg.strip().lstrip("#")
+    return a if a.isdigit() else None
+
+
+def claims(row: dict, e: dict) -> bool:
+    """Whether a row can be this event's: the same url; or, for a row gh gave no
+    url for, a head that is one of the PR's commits (and its number, if it names one)."""
+    if not e["at"] - ROW_BEFORE <= row["at"] <= e["at"] + ROW_AFTER:
+        return False
+    if row["pr"].startswith("https://"):
+        return norm(row["pr"]) == norm(e["url"])
+    n = bare_number(row["pr"])
+    return row["head"] in e["oids"] and (n is None or e["url"].rstrip("/").rsplit("/", 1)[-1] == n)
+
+
 def gh_pages(q: str) -> tuple[list[dict], int, str]:
     """Every PR the search returns, the search's own count, and the viewer."""
     prs, cursor, count, viewer = [], None, 0, ""
@@ -109,31 +126,40 @@ def audit(prs: list[dict], rows: list[dict], viewer: str, start: dt.datetime) ->
         for i, (kind, at, actor) in enumerate(items):
             # From ROW_AFTER before the start: the first row is written after its own event.
             if kind == "ReadyForReviewEvent" and actor == viewer and at >= start - ROW_AFTER:
-                back = next((a for k, a, who in items[i + 1:] if k == "ConvertToDraftEvent"), None)
+                back = next((a for k, a, who in items[i + 1:] if k == "ConvertToDraftEvent" and who == viewer), None)
                 events.append({"url": pr["url"], "at": at, "oids": oids, "commits": pr["commits"]["totalCount"],
                                "undone": back is not None and back - at <= UNDONE})
         # Opened ready: never a draft before its first ready/draft event, or no such event and not a draft now.
         if when(pr["createdAt"]) >= start and (items[0][0] == "ConvertToDraftEvent" if items else not pr["isDraft"]):
             opened_ready.append(pr["url"])
     events.sort(key=lambda e: e["at"])
-    used, out = set(), {"with": [], "undone": [], "none": []}
-    for e in events:
-        for i, r in enumerate(rows):
-            if i in used or not e["at"] - ROW_BEFORE <= r["at"] <= e["at"] + ROW_AFTER:
-                continue
-            if norm(r["pr"]) == norm(e["url"]) or (not r["pr"].startswith("https://") and r["head"] in e["oids"]):
-                used.add(i)
-                out["with"].append(e["url"])
-                break
-        else:
-            if e["at"] < start:   # before the window, and no row of it claims it
-                continue
-            out["undone" if e["undone"] else "none"].append(e["url"])
-            if e["commits"] > 100 and any(not r["pr"].startswith("https://") for r in rows):
-                truncated.append(f"{e['url']}: {e['commits']} commits, the last 100 read for a bare-number row")
+    # Each row goes to the latest unclaimed event at or before it (it is written
+    # after its own mark, so an earlier mark with no row, ready-check's undo
+    # before its re-run, must not take it); failing that, the first just after.
+    owner: dict[int, int] = {}
+    for i, r in enumerate(rows):
+        fits = [j for j, e in enumerate(events) if j not in owner.values() and claims(r, e)]
+        before = [j for j in fits if events[j]["at"] <= r["at"]]
+        if fits:
+            owner[i] = max(before, key=lambda j: events[j]["at"]) if before else min(fits, key=lambda j: events[j]["at"])
+    claimed = set(owner.values())
+    out = {"with": [], "undone": [], "none": []}
+    for j, e in enumerate(events):
+        if j in claimed:
+            out["with"].append(e["url"])
+            continue
+        if e["at"] < start:   # before the window, and no row of it claims it
+            continue
+        out["undone" if e["undone"] else "none"].append(e["url"])
+        near = [r for i, r in enumerate(rows) if i not in owner and not r["pr"].startswith("https://")
+                and e["at"] - ROW_BEFORE <= r["at"] <= e["at"] + ROW_AFTER]
+        if near:
+            why = "its head is past the last 100 commits read" if e["commits"] > 100 else \
+                "its head is not among the PR's commits now (a force-push?)"
+            truncated.append(f"{e['url']}: a row gh gave no url for is in this event's window, unmatched: {why}")
     out["events"] = len(out["with"]) + len(out["undone"]) + len(out["none"])
     out["opened_ready"] = opened_ready
-    out["unmatched"] = [r["pr"] for i, r in enumerate(rows) if i not in used]
+    out["unmatched"] = [r["pr"] for i, r in enumerate(rows) if i not in owner]
     out["truncated"] = truncated
     return out
 
@@ -178,19 +204,22 @@ def main(argv: list[str]) -> int:
         print("ready_audit: gh is not on PATH")
         return 2
     try:
-        prs, count, viewer = gh_pages(f"is:pr author:@me updated:>={start:%Y-%m-%d}")
+        prs, count, viewer = gh_pages(f"is:pr author:@me updated:>={start - ROW_AFTER:{STAMP}}")
     except (RuntimeError, ValueError, KeyError, TypeError) as e:
         print(f"ready_audit: {e}")
         return 2
     res = audit(prs, rows, viewer, start)
     if count > len(prs):
         res["truncated"].insert(0, f"search: {count} PRs, {len(prs)} read (GitHub returns at most {SEARCH_CAP})")
+    home = os.path.expanduser("~")
+    shown = "~" + path[len(home):] if path.startswith(home + os.sep) else path
     print(f"ready_audit: since {start:{STAMP}}, {len(prs)} PRs this gh account authored, "
-          f"against {len(rows)} --mark rows in {path}")
+          f"against {len(rows)} --mark rows in {shown}")
     lines = [
         ("ready events by this account", res["events"], None),
         ("  with a --mark row", len(res["with"]), None),
-        ("  back to draft within 2 min, no row (ready-check's own undo)", len(res["undone"]), res["undone"]),
+        ("  back to draft by this account within 2 min, no row (as ready-check's undo leaves it)",
+         len(res["undone"]), res["undone"]),
         ("  no row on this machine (marked another way, or on another machine: an upper bound)",
          len(res["none"]), res["none"]),
         ("opened ready (never a draft first, so no ready event)", len(res["opened_ready"]), res["opened_ready"]),
