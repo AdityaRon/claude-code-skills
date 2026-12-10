@@ -56,10 +56,10 @@ Mutations that must turn this file red (deleting any check must be seen):
   requests-write-unseen: skill_lint.py: `\\b(?:requests|httpx)` => `\\bNEVER(?:requests|httpx)`
   flat-root-unread: skill_lint.py: `for d in (root, root / "bin", root / "tests"):` => `for d in (root / "bin", root / "tests"):`
   shell-verbs-unseen: skill_lint.py: `(?:apply|create|delete|patch|replace|scale|annotate|label|taint|cordon|uncordon"` => `(?:NEVER"`
-  shell-apply-unchecked: skill_lint.py: `return "--apply" in shell_code(src, name)` => `return True`
+  shell-apply-unchecked: skill_lint.py: `return re.search(r"(?<![\\w-])" + re.escape(flag) + r"(?![\\w-])", shell_code(src, name, "flag")) is not None` => `return True`
   shell-mask-unchecked: skill_lint.py: `if not SH_MASKED.search(shell_code(src, e)):` => `if False:`
   shell-header-unchecked: skill_lint.py: `return "# target:" in shell_code(src, name)` => `return True`
-  shell-comments-read: skill_lint.py: `out.append("" if line.lstrip().startswith("#") else line)` => `out.append(line)`
+  shell-comments-read: skill_lint.py: `out.append("" if line.lstrip().startswith("#") else _words(line, mode == "gh") if mode else line)` => `out.append(_words(line, mode == "gh") if mode else line)`
   shell-test-names-unseen: skill_lint.py: `({f"test_{stem}.sh", f"{stem}.test.sh"} if is_shell(n) else set())` => `set()`
   declared-test-unchecked: skill_lint.py: `return bool(declared) and (sk.root / declared).is_file()` => `return bool(declared)`
   python-sh-not-vendored: skill_lint.py: `"python.sh": None}` => `}`
@@ -86,11 +86,29 @@ Mutations that must turn this file red (deleting any check must be seen):
   curl-get-body-a-write: skill_lint.py: `(?![^\\n|;&]*\\s(?:-G|--get)\\b)` => `(?!x\\by)`
   gh-fields-unseen: skill_lint.py: `(?:-f|-F|--field|--raw-field|--input)` => `(?:--nofield)`
   heredoc-comments-blanked: skill_lint.py: `            if term is not None:` => `            if False:`
-  shell-body-comments-read: skill_lint.py: `out.append("" if shell and line.lstrip().startswith("#") else line)` => `out.append(line)`
+  shell-body-comments-read: skill_lint.py: `                if shell and line.lstrip().startswith("#"):` => `                if False:`
   quote-state-per-line: skill_lint.py: `            found = hd.scan(line)` => `            found = Heredocs().scan(line)`
   unreadable-read-on: skill_lint.py: `            raise Unreadable(name, n) from None` => `            break`
   unreadable-not-a-finding: skill_lint.py: `        except Unreadable as e:   # every check that reads the script fails on it` => `        except KeyError as e:`
   walk-enters-skipped: skill_lint.py: `        dirs[:] = sorted(d for d in dirs if d not in NOT_READ)` => `        dirs[:] = sorted(dirs)`
+  gh-verbs-off: skill_lint.py: `w = gh_write(src, name) if is_shell(name) and not custom else None` => `w = None`
+  gh-past-custom-verbs: skill_lint.py: `w = gh_write(src, name) if is_shell(name) and not custom else None` => `w = gh_write(src, name) if is_shell(name) else None`
+  gh-anywhere: skill_lint.py: `_CMD_START = (r"(?:^|[;&|(){`!]|` => `_CMD_START = (r"(?:|^|[;&|(){`!]|`
+  gh-quotes-read: skill_lint.py: `buf.append(c if c == q or not blank_quotes else "_")` => `buf.append(c)`
+  gh-trailing-comment-read: skill_lint.py: `        elif c == "#" and (i == 0 or line[i - 1] in " \\t"):` => `        elif False:`
+  gh-data-heredoc-read: skill_lint.py: `out.append("" if mode == "gh" else line)` => `out.append(line)`
+  gh-assign-unbounded: skill_lint.py: `_ASSIGN_WORD = r"\\w+=[^\\s;&|]*"` => `_ASSIGN_WORD = r"\\w+=\\S*"`
+  gh-repo-flag-unread: skill_lint.py: `_GH_REPO = r"(?:[ \\t]+(?:-R[ \\t]*|--repo[ =])[^\\s;&|]+)*"` => `_GH_REPO = r""`
+  gh-word-end: skill_lint.py: `+ r")(?![\\w-]))")` => `+ r"))")`
+  py-gh-list-off: skill_lint.py: `(?:\\[\\s*|["']gh["']\\s*,\\s*)(?:` => `(?!)(?:`
+  py-gh-comment-line: skill_lint.py: `(?m)^(?![ \\t]*#)[^\\n]*?` => `(?m)^[^\\n]*?`
+  py-gh-any-pair: skill_lint.py: `(?:\\[\\s*|["']gh["']\\s*,\\s*)(?:` => `(?:`
+  flag-word-start: skill_lint.py: `return re.search(r"(?<![\\w-])" + re.escape(flag)` => `return re.search(re.escape(flag)`
+  flag-in-python-text: skill_lint.py: `return any(isinstance(n, ast.Constant) and n.value == flag for n in ast.walk(parse(src)))` => `return flag in src`
+  flag-unvalidated: skill_lint.py: `if not (isinstance(flag, str) and re.fullmatch(` => `if False and not (isinstance(flag, str) and re.fullmatch(`
+  flag-not-passed: skill_lint.py: `if not has_apply(n, sk.scripts[n], flag)]` => `if not has_apply(n, sk.scripts[n])]`
+  without-flag-unread: skill_lint.py: `|{without}(?![a-z0-9])"` => `"`
+  without-flag-prefix: skill_lint.py: `|{without}(?![a-z0-9])"` => `|{without}"`
 """
 from __future__ import annotations
 
@@ -99,6 +117,7 @@ import io
 import json
 import os
 import re
+import time
 import shutil
 import subprocess
 import sys
@@ -420,6 +439,7 @@ class FlatLayoutTest(unittest.TestCase):
     def test_a_comment_in_a_body_a_shell_runs_is_a_comment(self):
         self.assertFalse(skill_lint.has_apply("tool.sh", "bash <<'EOF'\n# --apply\nkubectl apply -f a.yaml\nEOF\n"))
         self.assertTrue(skill_lint.has_apply("tool.sh", "cat <<'EOF'\n# --apply\nEOF\n"))   # printed: data
+        self.assertNotIn("--apply", skill_lint.shell_code("bash <<'EOF'\n# --apply\nEOF\n"))
 
     def test_a_heredoc_ends_at_its_exact_terminator(self):
         self.assertIn("# x", skill_lint.shell_code("cat <<EOF\n  EOF\n# x\nEOF\n"))
@@ -458,28 +478,58 @@ class FlatLayoutTest(unittest.TestCase):
                   "gh pr -R o/r close 3", "gh pr --repo=o/r reopen 3", "x && gh issue create -t t -b b",
                   'if ! OUT=$(gh pr ready "$PR" 2>&1); then', "if gh pr ready 1 --undo; then :; fi",
                   "out=`gh release upload v1 a.tgz`", "GH_REPO=o/r gh workflow run ci.yml", "time gh run rerun 9",
-                  "command gh label create bug", "ls | gh gist create -", "then gh secret set X", "! gh repo fork o/r"]
+                  "command gh label create bug", "ls | gh gist create -", "then gh secret set X", "! gh repo fork o/r",
+                  'elif gh pr merge "$PR"; then', '{ gh pr ready "$PR"; }', 'merge) gh pr merge "$PR" ;;',
+                  "env GH_TOKEN=x gh pr merge 1", "timeout 60 gh pr merge 1", 'echo "see #12" && gh pr close 1',
+                  'VAR="a b" gh pr merge 1', "gh pr update-branch 3", "gh cache delete --all", "gh issue develop 4"]
         reads = ["gh pr view 12 --json url", "gh pr checks 12", "gh pr list --draft", "gh pr diff 3",
                  "gh issue view 4", "gh release view v1", "gh run view 9", "gh repo view o/r", "gh repo clone o/r",
                  'echo "run gh pr ready 12 --undo"', 'echo "and gh could not mark it: run gh pr ready $PR"',
                  "printf 'gh pr merge %s\\n' 12", "gh pr view 12 --json state -q .state  # then gh pr merge",
                  "gh pr readyx 12", "gh pr ready-check 12", "ghx pr ready 12", "gh pr view ready",
-                 "# gh pr merge 12, once CI is green"]
+                 "# gh pr merge 12, once CI is green", 'echo "push the branch, then gh pr ready $PR"',
+                 'echo "(gh pr ready runs only with --mark)"', 'echo "if gh pr merge fails, merge by hand"',
+                 'echo "lint & gh pr ready, in that order"', "echo 'or, by hand: $(gh pr merge 12)'",
+                 'bad "then gh secret set X --repo $R"', "gh repo autolink list", 'echo "a \\"; gh pr merge 1"',
+                 "echo run gh pr merge 1 by hand"]
         writes += ["echo ${#a[@]}; gh pr merge 1", 'echo "#1" && gh pr close 1']
         for line in writes:
-            self.assertTrue(any(re.search(v, line) for v in skill_lint.SHELL_WRITE_VERBS), line)
+            self.assertTrue(skill_lint.gh_write(line), line)
         for line in reads:
-            self.assertFalse(any(re.search(v, line) for v in skill_lint.SHELL_WRITE_VERBS), line)
+            self.assertIsNone(skill_lint.gh_write(line), line)
+        self.assertEqual(skill_lint.gh_write('if ! OUT=$(gh -R o/r pr ready "$PR" 2>&1); then'), "gh -R o/r pr ready")
+        self.assertIsNone(skill_lint.gh_write("cat <<'EOF'\nusage:\n  gh pr merge \"$1\" --squash\nEOF\n"), "printed")
+        self.assertEqual(skill_lint.gh_write("bash <<'EOF'\ngh pr merge 1  # now\nEOF\n"), "gh pr merge")
+
+    def test_a_long_line_of_assignments_lints_in_linear_time(self):
+        line = "V=1; " * 20000
+        t0 = time.monotonic()
+        self.assertIsNone(skill_lint.gh_write(line))
+        self.assertLess(time.monotonic() - t0, 2.0, "quadratic: each ; read the line to its end")
 
     def test_gh_write_subcommands_as_a_python_argument_list(self):
         writes = ['gh.run(["pr", "merge", str(n), "--squash"])', "run(['gh', 'issue', 'comment', n])",
-                  'subprocess.run(["gh", "release", "create", tag])']
+                  'subprocess.run(["gh", "release", "create", tag])', 'cmd = [ "pr", "ready", n]']
         reads = ['gh.json(["pr", "view", str(n), "--json", "state"])', 'run(["gh", "run", "view", rid])',
-                 '"""gh pr review is how a review is posted"""', 'labels = ["pr", "ready for review"]']
+                 '"""gh pr review is how a review is posted"""', 'labels = ["pr", "ready for review"]',
+                 'KINDS = ("issue", "pr", "comment")', 'args = ["port-forward", "run", "delete"]',
+                 '    # the arguments as a list: ["pr", "merge", ...]']
         for line in writes:
             self.assertTrue(any(re.search(v, line) for v in skill_lint.DEFAULT_WRITE_VERBS), line)
         for line in reads:
             self.assertFalse(any(re.search(v, line) for v in skill_lint.DEFAULT_WRITE_VERBS), line)
+
+    def test_the_apply_flag_counts_only_in_code(self):
+        sh = skill_lint.has_apply
+        self.assertTrue(sh("t.sh", '[[ "${2:-}" == --mark ]] && gh pr ready "$1"\n', "--mark"))
+        self.assertTrue(sh("t.sh", 'case $2 in "--mark") gh pr ready "$1" ;; esac\n', "--mark"))
+        self.assertFalse(sh("t.sh", 'gh pr ready "$1"  # only under --mark\n', "--mark"))
+        self.assertFalse(sh("t.sh", '[[ $2 == --marker ]] && gh pr ready "$1"\n', "--mark"))
+        self.assertFalse(sh("t.sh", '[[ $2 == x--mark ]] && gh pr ready "$1"\n', "--mark"))
+        self.assertTrue(sh("t.py", 'p.add_argument("--mark")\n', "--mark"))
+        self.assertFalse(sh("t.py", 'x = 1  # pass "--mark" to mark it\n', "--mark"))
+        self.assertFalse(sh("t.py", '"""Run it with "--mark" to mark."""\n', "--mark"))
+        self.assertFalse(sh("t.py", 'p.add_argument("--marker")\n', "--mark"))
 
     def test_a_gh_write_waits_for_the_flag_forge_toml_names(self):
         with Workdir("flat-sh", "flat-sh") as root:
@@ -505,6 +555,13 @@ class FlatLayoutTest(unittest.TestCase):
                 res = skill_lint.lint(root)["C1"]
                 self.assertEqual(res.status, "FAIL", bad)
                 self.assertIn("apply_flag must be one long flag", res.detail)
+
+    def test_write_verbs_in_forge_toml_replace_the_gh_reading_too(self):
+        with Workdir("flat-sh", "flat-sh") as root:
+            (root / "tool.sh").write_text('#!/usr/bin/env bash\ngh pr merge "$1"\n')
+            self.assertEqual(skill_lint.lint(root)["C1"].status, "FAIL")
+            (root / "forge.toml").write_text("write_verbs = ['NEVERMATCHES']\n")
+            self.assertEqual(skill_lint.lint(root)["C1"].status, "N/A")
 
     def test_a_script_that_only_names_a_gh_write_in_a_message_reads_as_no_writer(self):
         with Workdir("flat-sh", "flat-sh") as root:

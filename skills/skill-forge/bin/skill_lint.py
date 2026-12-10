@@ -70,12 +70,13 @@ DEFAULT_BUDGET = 150
 ENGINE_CHECKS = ("C1", "C2", "C4", "C5", "C6", "C7", "C9")
 NOT_READ = {"fixtures", "templates", "node_modules", ".git", "__pycache__", ".venv", "venv"}
 
-# gh's subcommands that change something on GitHub, by command group (gh 2.79's
-# own reference). A verb off this list, an alias, or a gh held in a variable is
-# not read; gh api is read below by its method and fields.
+# gh's subcommands that change something on GitHub, by command group, from gh
+# 2.79's help. Not read: a verb off this list, groups whose own subcommands read
+# and write (repo autolink, repo deploy-key), an alias, and a gh held in a
+# variable; gh api is read below by its method and fields.
 GH_WRITES = {
-    "pr": "ready|merge|create|comment|review|edit|close|reopen|lock|unlock",
-    "issue": "create|comment|edit|close|reopen|delete|transfer|lock|unlock|pin|unpin",
+    "pr": "ready|merge|create|comment|review|edit|close|reopen|lock|unlock|update-branch",
+    "issue": "create|comment|edit|close|reopen|delete|transfer|lock|unlock|pin|unpin|develop",
     "release": "create|edit|delete|delete-asset|upload",
     "repo": "create|delete|edit|rename|archive|unarchive|fork|sync",
     "workflow": "run|enable|disable",
@@ -84,11 +85,14 @@ GH_WRITES = {
     "secret": "set|delete|remove",
     "variable": "set|delete",
     "gist": "create|edit|delete|rename",
+    "cache": "delete",
 }
 DEFAULT_WRITE_VERBS = [
     r"""["'](?:POST|PUT|PATCH|DELETE)["']""",
-    # gh's arguments as a list: ["pr", "merge", ...], as subprocess or a wrapper takes them.
-    "|".join(rf"""["']{g}["']\s*,\s*["'](?:{v})["']""" for g, v in GH_WRITES.items()),
+    # gh's arguments as a list, as subprocess or a wrapper takes them: the group
+    # first in the list, or right after "gh"; never on a comment line.
+    r"""(?m)^(?![ \t]*#)[^\n]*?(?:\[\s*|["']gh["']\s*,\s*)(?:"""
+    + "|".join(rf"""["']{g}["']\s*,\s*["'](?:{v})["']""" for g, v in GH_WRITES.items()) + ")",
     r"""\b(?:kubectl|helm|kube\w*)\b[^\n]*["'](?:apply|create|delete|patch|replace|scale|annotate|label|cordon|drain|rollout|install|upgrade|uninstall)["']""",
     r"""(?i)["']\s*(?:insert\s+into|update\s+[\w."]+\s+set|delete\s+from|truncate|drop\s+(?:table|schema)|alter\s+table)\b""",
     r"""["']\s*mutation\b""",   # a GraphQL write
@@ -113,16 +117,17 @@ SHELL_WRITE_VERBS = [
     r"""\bgh\s+api\b(?![^\n|;&]*(?:-X\s*|--method[ =])GET\b)[^\n|;&]*?\s(?:-f|-F|--field|--raw-field|--input)(?=[\s=]|$)""",
     r"""(?i)\b(?:insert\s+into|update\s+[\w."]+\s+set|delete\s+from|truncate\s+table|drop\s+(?:table|schema)|alter\s+table)\b""",
 ]
-# gh only where a command starts, before any # that opens a comment (one at a
-# line's start or after a blank): a line's start, or after ; & | ( ` $( ! or
-# then/do/else/if/while/until, past VAR=x words and command/exec/time/nohup.
-# So a message that names one (echo "run gh pr ready 12") is not a write; a ;
-# inside a quoted message before one is (a recorded limit, as is xargs gh).
-_GH_REPO = r"(?:\s+(?:-R\s*|--repo[ =])\S+)*"
-_CMD_START = (r"(?:^|[;&|(`!]|\b(?:then|do|else|if|while|until)\b)[ \t]*(?:\w+=\S*[ \t]+)*"
-              r"(?:(?:command|exec|time|nohup)[ \t]+)*")
-SHELL_WRITE_VERBS.append(r"(?m)^(?:[^#\n]|(?<=\S)#)*?" + _CMD_START + r"(?P<gh>gh" + _GH_REPO + r"\s+(?:"
-                         + "|".join(rf"{g}{_GH_REPO}\s+(?:{v})" for g, v in GH_WRITES.items()) + r")(?![\w-]))")
+# gh where a command starts, read on shell_code(..., "gh") (comments cut, quoted
+# text and data heredocs blanked): a line's start, or after ; & | ( ) { ` $( ! or then/do/else/elif/
+# if/while/until, past VAR=x words and command/exec/time/nohup/env/timeout N.
+# So a message that names one (echo "then gh pr ready 12") is not a write.
+_GH_REPO = r"(?:[ \t]+(?:-R[ \t]*|--repo[ =])[^\s;&|]+)*"
+_ASSIGN_WORD = r"\w+=[^\s;&|]*"   # its value stops at a separator, so the loop is linear
+_ASSIGN = _ASSIGN_WORD + r"[ \t]+"
+_CMD_START = (r"(?:^|[;&|(){`!]|\b(?:then|do|else|elif|if|while|until)\b)[ \t]*(?:" + _ASSIGN + r")*"
+              r"(?:(?:command|exec|time|nohup|env(?:[ \t]+" + _ASSIGN_WORD + r")*|timeout[ \t]+[^\s;&|]+)[ \t]+)*")
+SHELL_GH_WRITE = re.compile(r"(?m)" + _CMD_START + r"(?P<gh>gh" + _GH_REPO + r"[ \t]+(?:"
+                            + "|".join(rf"{g}{_GH_REPO}[ \t]+(?:{v})" for g, v in GH_WRITES.items()) + r")(?![\w-]))")
 SH_MASKED = re.compile(r"\bmask\.py\b[^\n]*--filter")
 SH_SELF_TEST = re.compile(r"--self-test\b")
 SCRIPT_REF = re.compile(r"(?<![\w.$-])((?:[\w.~${}<>-]*/)*[\w.-]+\.(?:py|sh))\b")
@@ -307,24 +312,30 @@ def bash_lines(src: str) -> list:
     return lines[:-1] if lines and lines[-1] == "" else lines
 
 
-def shell_code(src: str, name: str = "script") -> str:
+def shell_code(src: str, name: str = "script", mode: str = "") -> str:
     """The script with comment lines blanked, so line numbers still hold. A heredoc's
     body is data: a line in it that starts with # is printed, not a comment, so it stays,
-    unless a shell runs the body. Openers and terminators are read as bash reads them (heredocs.py); a line read
+    unless a shell runs the body. mode "flag" also cuts each code line's trailing
+    comment; "gh" does that, blanks quoted text, and blanks a body no shell runs. Openers and terminators are read as bash reads them (heredocs.py); a line read
     otherwise raises Unreadable, since a presence check and an absence check would
     each take the wrong side of a guess."""
     out, hd, term, dash, shell = [], Heredocs(), None, False, False
     for n, line in enumerate(bash_lines(src), 1):
         try:
             if term is not None:
-                out.append("" if shell and line.lstrip().startswith("#") else line)
+                if shell and line.lstrip().startswith("#"):
+                    out.append("")
+                elif shell and mode:
+                    out.append(_words(line, mode == "gh"))
+                else:
+                    out.append("" if mode == "gh" else line)
                 if hd.body_line(line, term, dash):
                     term = None
                 continue
             found = hd.scan(line)
         except ValueError:
             raise Unreadable(name, n) from None
-        out.append("" if line.lstrip().startswith("#") else line)
+        out.append("" if line.lstrip().startswith("#") else _words(line, mode == "gh") if mode else line)
         if found:
             _, term, dash, _ = found
             shell = bool(SHELL_CMD.search(line))
@@ -409,10 +420,50 @@ def raw_output(node: ast.Call) -> bool:
 
 # ---- the checks ---------------------------------------------------------------
 
+def _words(line: str, blank_quotes: bool) -> str:
+    """A code line with its trailing comment cut (a # after a blank, outside
+    quotes) and, with blank_quotes, each quoted character replaced by _. A
+    string spanning lines is read a line at a time (a limit)."""
+    buf, q, i = [], None, 0
+    while i < len(line):
+        c = line[i]
+        if q:
+            if c == "\\" and q == '"' and i + 1 < len(line):
+                buf.append("__" if blank_quotes else line[i:i + 2])
+                i += 2
+                continue
+            buf.append(c if c == q or not blank_quotes else "_")
+            q = None if c == q else q
+        elif c == "\\" and i + 1 < len(line):
+            buf.append(line[i:i + 2])
+            i += 2
+            continue
+        elif c in "\"'":
+            q = c
+            buf.append(c)
+        elif c == "#" and (i == 0 or line[i - 1] in " \t"):
+            break
+        else:
+            buf.append(c)
+        i += 1
+    return "".join(buf)
+
+
+def gh_write(src: str, name: str = "script") -> str | None:
+    """The first gh write subcommand a shell script runs, or None."""
+    m = SHELL_GH_WRITE.search(shell_code(src, name, "gh"))
+    return m.group("gh") if m else None
+
+
 def has_apply(name: str, src: str, flag: str = "--apply") -> bool:
+    """The flag in the code: in shell as a word outside a comment; in Python as a
+    whole string literal ("--apply"), so a comment or docstring naming it does not count."""
     if is_shell(name):
-        return re.search(re.escape(flag) + r"(?![\w-])", shell_code(src, name)) is not None
-    return f'"{flag}"' in src or f"'{flag}'" in src
+        return re.search(r"(?<![\w-])" + re.escape(flag) + r"(?![\w-])", shell_code(src, name, "flag")) is not None
+    try:
+        return any(isinstance(n, ast.Constant) and n.value == flag for n in ast.walk(parse(src)))
+    except SyntaxError:
+        return f'"{flag}"' in src or f"'{flag}'" in src
 
 
 def check_readonly(sk: Skill, opts) -> Result:
@@ -427,8 +478,12 @@ def check_readonly(sk: Skill, opts) -> Result:
         for v in verbs:
             m = re.search(v, text)
             if m:
-                writers[name] = (m.groupdict().get("gh") or m.group(0)).strip()[:60]
+                writers[name] = m.group(0).strip()[:60]
                 break
+        else:
+            w = gh_write(src, name) if is_shell(name) and not custom else None
+            if w:
+                writers[name] = w[:60]
     if not writers:
         return Result("N/A", "no write verb in the scripts")
     bad = [f"{n} writes ({w}) with no {flag}" for n, w in writers.items() if not has_apply(n, sk.scripts[n], flag)]
