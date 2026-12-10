@@ -36,7 +36,7 @@ Needs macOS or Linux with bash and `git`; Python 3.10 or newer with a TOML reade
 | [memory-audit](skills/memory-audit/SKILL.md) | `memory-verify.sh` reports STALE or TRIAGE, or a memory's claim about a PR or ticket looks out of date. | Tidying or index size. | harness | lint only |
 | [pr-review](skills/pr-review/SKILL.md) | Writing a PR review, answering review comments, deferring or asking for a review. | - | - | `tests/pr-review.test.sh`, weekly mutations |
 | [skill-forge](skills/skill-forge/SKILL.md) | Starting in a new job's environment, finding the questions that keep coming up, turning one into a skill, or linting a skill. | A skill per database or tool; answering the question itself. | - | `tests/skill-forge.test.sh`, weekly mutations |
-| [slack-draft](skills/slack-draft/SKILL.md) | A session other than the comms session is about to send, answer, schedule or react to Slack; the draft goes to the comms session. | The comms session itself. | - | lint only |
+| [slack-draft](skills/slack-draft/SKILL.md) | A session other than the comms session is about to send, answer, schedule or react to Slack: one the user approved there it gates and sends itself; any other goes to the comms session as a draft. | The comms session itself. | - | lint only |
 
 ## How the skills are checked
 
@@ -69,8 +69,9 @@ docstring in `skill_lint.py`).
 
 One long-lived session, the comms session, runs a tick on a `/loop` cron: it
 reads GitHub and Slack and routes each event to the peer session that owns it.
-It is the only session that sends Slack; a peer hands it a draft, and it checks
-the draft before sending. It never approves a PR or merges someone else's.
+It sends Slack for the other sessions: a peer hands it a draft, and it checks
+the draft before sending. A message the user approved in a peer's own session
+goes out from that peer, through the same gate. It never approves a PR or merges someone else's.
 Protocol, prerequisites and config: [SKILL.md](skills/comms-hub/SKILL.md).
 
 ## skill-forge

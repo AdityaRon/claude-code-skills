@@ -2,9 +2,12 @@
 """The Slack send gate. Run it on the exact file you will send, then send in the
 same turn.
 
-  check_draft.py FILE (--reply TS | --top-level) [--asks LOGIN...] [--answers TS...]
-                                                   shape, live PR state, send mode; records a pass
-  check_draft.py FILE --assert-fresh [--max-age S]  the bytes are the ones that passed, recently
+  check_draft.py FILE (--reply TS | --top-level) [--asks LOGIN...] [--answers TS...] [--merges HELD...]
+                                                   shape, live PR state, send mode; records a pass;
+                                                   --merges: the held drafts (file names in held/)
+                                                   this message takes in, released when it is sent
+  check_draft.py FILE --assert-fresh [--max-age S]  the bytes are the ones that passed, recently, and
+                                                   no other session sent them or is sending into the thread
   check_draft.py FILE --record-sent ID [--replies BEFORE AFTER] [--context TEXT] [--post-at HH:MM]
                  [--peer SESSION] [--channel ID]
                                                    after sending: keep a copy, log it, retire the pass;
@@ -409,9 +412,15 @@ def gate(args, cfg, gh) -> int:
              "passed_at": hub.now().timestamp(), "target": target, "send": mode,
              "post_at": post.isoformat() if post else None, "prs": lines, "asks": args.asks,
              "answers": args.answers}
+    head = hub._draft(args.file)
+    # Where it goes and who sends it: two sessions now send (a peer sends what the
+    # user approved in it), and --assert-fresh compares their passes.
+    stamp.update(channel=(head.get("to", "").split() or [""])[0], sender=head.get("from", "").strip(),
+                 merges=[os.path.basename(m) for m in args.merges])
     regate_of = mark_regate(cfg, args.file, True)
     if regate_of:
         stamp["regate_of"] = regate_of
+    keep_sent(cfg, args.file)
     hub.write_whole(stamp_path(cfg, args.file), json.dumps(stamp, indent=1))
     posted = posted_at(cfg, regate_of)
     if posted:
@@ -467,8 +476,51 @@ def read_stamp(cfg, path):
     return json.loads(p.read_text()), p
 
 
+def keep_sent(cfg, path) -> None:
+    """A file gated again after it was sent: its record moves aside, kept, so the
+    send stays on record (a scheduled one in --scheduled) and the same bytes read
+    as already sent."""
+    old, p = read_stamp(cfg, path)
+    if old and old.get("sent_id"):
+        safe = re.sub(r"[^\w.-]", "_", old["sent_id"])
+        os.replace(p, p.with_name(f"{p.stem}-{safe}.json"))
+
+
+def same_place(a: dict, b: dict) -> bool:
+    """One target, in one channel where both records know theirs."""
+    return a.get("target") == b.get("target") and (
+        not a.get("channel") or not b.get("channel") or a["channel"] == b["channel"])
+
+
+def clash(cfg, stamp: dict, own, max_age: int) -> str:
+    """Why another session's record stops this send: these bytes already went to
+    the same place, or an older pass into the same thread is unsent and fresh (its
+    session may be sending). Only an older one blocks, so two never stop each
+    other. A scheduled message's re-gate and a withdrawn one send nothing."""
+    now_ = hub.now().timestamp()
+    for q in sorted((hub.state_dir(cfg) / "gate").glob("*.json")):
+        if q == own:
+            continue
+        try:
+            s = json.loads(q.read_text())
+        except (OSError, ValueError):
+            continue
+        if not same_place(s, stamp) or s.get("withdrawn_at") or s.get("regate_of"):
+            continue
+        if s.get("sent_id"):
+            if s.get("sha256") == stamp["sha256"]:
+                return (f"these bytes already went to {stamp['target']} as {s['sent_id']}: read the thread, "
+                        "and send nothing that is already there")
+        elif stamp["target"].startswith("reply:") and s.get("passed_at", 0) < stamp["passed_at"] \
+                and 0 <= now_ - s.get("passed_at", 0) <= max_age:
+            return (f"{os.path.basename(s.get('path', '?'))} passed the gate for this thread "
+                    f"{now_ - s['passed_at']:.0f}s ago and is not recorded sent: if it went out, read the thread; "
+                    f"if not, it stops this one for {max_age}s from its pass")
+    return ""
+
+
 def assert_fresh(args, cfg) -> int:
-    stamp, _ = read_stamp(cfg, args.file)
+    stamp, p = read_stamp(cfg, args.file)
     if not stamp:
         print("STALE: no gate pass recorded for this file")
         return 1
@@ -481,6 +533,10 @@ def assert_fresh(args, cfg) -> int:
     age = hub.now().timestamp() - stamp["passed_at"]
     if age > args.max_age or age < 0:
         print(f"STALE: the pass is {age:.0f}s old (limit {args.max_age}s); run the gate again")
+        return 1
+    why = clash(cfg, stamp, p, args.max_age)
+    if why:
+        print(f"STALE: {why}")
         return 1
     print(f"FRESH {age:.0f}s target={stamp['target']} send={stamp['send']}"
           + (f" post_at={stamp['post_at']}" if stamp.get("post_at") else ""))
@@ -550,12 +606,16 @@ def record_sent(args, cfg) -> int:
     hub.log_event(cfg, verb, text, ref=first_ref(stamp), target=channel, detail=detail)
     print(f"recorded {verb} {args.record_sent}: sent/{day}/{safe}.md")
     note_owner(args, cfg, stamp, channel)
-    for h in covered(cfg, stamp, data):
+    kept = []
+    for h in covered(cfg, stamp, data, (args.peer or hub._draft(args.file).get("from", "")).strip(), kept):
         shutil.move(h, d / f"held-{h.name}")
         hub.log_event(cfg, "released", "held draft went out", ref=first_ref(stamp),
                       target=hub._draft(str(d / f"held-{h.name}")).get("to", "").split(" ")[0],
                       detail=f"id={args.record_sent} file={h.name}")
         print(f"released held/{h.name}: it went out with this message (kept as sent/{day}/held-{h.name})")
+    for h in kept:
+        print(f"kept held/{h.name}: another session's draft for this thread, which this message did not merge "
+              "(--merges at the gate names one it did)")
     return 0
 
 
@@ -594,19 +654,23 @@ def note_owner(args, cfg, stamp: dict, channel: str) -> None:
               + (" (next time, a draft with no header takes `--record-sent ID --channel <id>`)" if not channel else ""))
 
 
-def covered(cfg, stamp: dict, data: bytes) -> list:
-    """The held drafts a send covers: each held for the thread a reply went to or
-    one it answers, and any whose message is these bytes. A held reply once stayed
-    under Held after it went out."""
+def covered(cfg, stamp: dict, data: bytes, sender: str, kept: list) -> list:
+    """The held drafts a send covers: any whose message is these bytes, and each
+    held for the thread a reply went to or one it answers that is the sender's
+    own, has no `from:`, or was merged (--merges). A held reply once stayed under
+    Held after it went out; another session's goes in `kept`, still to send."""
     held = hub.state_dir(cfg) / "held"
     reply = stamp["target"].startswith("reply:")
     threads = {stamp["target"].split(":", 1)[1], *(stamp.get("answers") or [])} if reply else set()
     out = []
     for h in sorted(held.glob("*.md")) if held.is_dir() else []:
-        to = hub._draft(str(h)).get("to", "").split()
+        head = hub._draft(str(h))
+        to, owner = head.get("to", "").split(), head.get("from", "").strip()
         thread = to[2] if len(to) == 3 and to[1] == "reply" else ""
-        if thread in threads or message(h)[0] == data:
+        if message(h)[0] == data:
             out.append(h)
+        elif thread in threads:
+            (out if not owner or owner == sender or h.name in (stamp.get("merges") or []) else kept).append(h)
     return out
 
 
@@ -655,6 +719,8 @@ def main(argv=None, gh=None) -> int:
                     help="the GitHub login(s) of whoever the draft asks for a review")
     ap.add_argument("--answers", nargs="+", default=[], metavar="TS",
                     help="the parent ts of every message a combined reply answers")
+    ap.add_argument("--merges", nargs="+", default=[], metavar="HELD",
+                    help="the held drafts this message takes in: --record-sent releases them")
     ap.add_argument("--assert-fresh", action="store_true")
     ap.add_argument("--max-age", type=int, default=MAX_AGE)
     ap.add_argument("--record-sent", metavar="ID")

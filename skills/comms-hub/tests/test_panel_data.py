@@ -122,7 +122,9 @@ Mutations (run.py --mutate applies each and expects this file to fail):
   half-stamp-fails: hub.py: `        return parse_time((state_dir(cfg) / "last-scan").read_text().strip())
     except (OSError, ValueError):` => `        return parse_time((state_dir(cfg) / "last-scan").read_text().strip())
     except OSError:`
-  written-in-place: hub.py: `tmp = path.with_name(path.name + ".tmp")` => `tmp = path`
+  written-in-place: hub.py: `tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")` => `tmp = path`
+  temp-shared: hub.py: `tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")` => `tmp = path.with_name(path.name + ".tmp")`
+  owners-written-in-place: hub.py: `write_whole(state_dir(cfg) / "threads.json", json.dumps(keep, indent=1) + "\n")` => `(state_dir(cfg) / "threads.json").write_text(json.dumps(keep, indent=1) + "\n")`
   gate-written-in-place: check_draft.py: `hub.write_whole(p, json.dumps(stamp, indent=1))` => `p.write_text(json.dumps(stamp, indent=1))`
   stamp-written-in-place: queue.py: `hub.write_whole(stamp, at.isoformat() + "\n")` => `stamp.write_text(at.isoformat() + "\n")`
   parked-uncounted: hub.py: `"parked": len(parked(cfg))}` => `"parked": 0}`
@@ -856,6 +858,8 @@ class Lint(unittest.TestCase):
         found = [f"check_draft.py: {m.group(0)}" for m in
                  re.finditer(r"\.write_text\(json\.dumps\(", (bin_ / "check_draft.py").read_text())]
         found += [f"queue.py: {m.group(0)}" for m in re.finditer(r"stamp\.write_text\(", (bin_ / "queue.py").read_text())]
+        # Peers now record their own sends, so two sessions may write the thread owners at once.
+        found += [f"hub.py: {m.group(0)}" for m in re.finditer(r"\"threads\.json\"\)\.write_text\(", (bin_ / "hub.py").read_text())]
         self.assertEqual(found, [], "through hub.write_whole")
 
 
@@ -871,6 +875,15 @@ class WriteWhole(unittest.TestCase):
             self.assertEqual(p.read_text(), '{"old": true}')
             hub.write_whole(p, '{"new": true}')
             self.assertEqual((p.read_text(), sorted(x.name for x in env.state.iterdir())), ('{"new": true}', ["Q0001.json"]))
+
+    def test_two_sessions_writing_one_file_each_use_their_own_temp_file(self):
+        with Env(now=NOW) as env:
+            env.state.mkdir(parents=True)
+            p, seen, real = env.state / "threads.json", [], hub.os.replace
+            with mock.patch.object(hub.os, "getpid", return_value=4242), \
+                    mock.patch.object(hub.os, "replace", side_effect=lambda a, b: (seen.append(Path(a).name), real(a, b))):
+                hub.write_whole(p, "{}")
+            self.assertEqual(seen, ["threads.json.4242.tmp"])
 
 
 AHEAD = "2026-12-01T08:30:00-08:00"

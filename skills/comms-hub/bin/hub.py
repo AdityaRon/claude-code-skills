@@ -871,7 +871,7 @@ def own_thread(cfg: dict, channel: str, ts: str, peer: str) -> None:
     routing entry covers were routed from memory of who drafted what."""
     keep = thread_owners(cfg)
     keep[f"{channel} {ts}"] = {"channel": channel, "ts": ts, "peer": peer, "at": now().isoformat()}
-    (state_dir(cfg) / "threads.json").write_text(json.dumps(keep, indent=1) + "\n")
+    write_whole(state_dir(cfg) / "threads.json", json.dumps(keep, indent=1) + "\n")
 
 
 def thread_owner(cfg: dict, text: str) -> dict | None:
@@ -1610,7 +1610,7 @@ LATE_GRACE = dt.timedelta(minutes=5)
 def write_whole(path: Path, text: str) -> None:
     """`text` into a file beside `path`, then renamed over it: the panel reads
     each minute and once met a gate record half written, which failed the read."""
-    tmp = path.with_name(path.name + ".tmp")
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")   # two sessions may write one file
     tmp.write_text(text)
     os.replace(tmp, path)
 

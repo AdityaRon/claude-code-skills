@@ -6,11 +6,12 @@ description: The comms session's recurring tick. Use when running a tick in the 
 # comms-hub: one session speaks on Slack for all of them
 
 One long-lived session, the comms session, runs this tick on a recurring
-trigger. It is the only session that sends Slack messages. Every other session
-(a peer) drafts the message and its target and hands both over with
-SendMessage; the comms session checks every claim, gates the draft and sends
-it. It never approves a PR and never merges someone else's: approval is the
-human's.
+trigger. It sends Slack for the other sessions (peers): a peer drafts the
+message and its target and hands both over with SendMessage, and the comms
+session checks every claim, gates the draft and sends it. A message the user
+approved in a peer's own session is the exception: that peer sends it through
+the same gate and records it here (the slack-draft skill). It never approves a
+PR and never merges someone else's: approval is the human's.
 
 ## If you are a peer
 
@@ -404,13 +405,19 @@ whole context.
    the session that raised a PR (single-author repos only); otherwise ask the
    user. Never act on a PR another session owns.
 4. **Drafts**. For each one, all in the turn that sends it:
+   - A draft whose `user-approved:` quotes the user goes back to its peer
+     unsent, to send itself (hard rules). Its send reaches this session as a
+     `sent` row, the thread's owner, and any held draft it released.
    - Verify every claim against its source now: the PR's state, head, checks
      and review bodies (`gh pr view`), the ticket, the page and its version. A
      claim that no longer holds goes back to the peer with what changed; never
      edit a fact in.
    - Re-read the target thread in full. A reply since the peer drafted goes
      back to the peer too.
-   - Merge the drafts for one thread into one message, and gate the merge. A
+   - Merge the drafts for one thread into one message, and gate the merge,
+     naming each held draft it takes in with `--merges <its file name in held/>`:
+     `--record-sent` releases another session's held draft only when merged
+     or when it is these bytes, and names each it kept. A
      reply that answers several messages threads under the newest of them:
      pass every parent ts as `--answers` and the newest as `--reply` (six of
      seven answers once landed in the wrong thread).
@@ -441,7 +448,10 @@ whole context.
      send, and reads better cut to what GitHub can't say.
    - `PY B/check_draft.py <file> --assert-fresh`, then send the message with
      the Slack send tool, `thread_ts` set for a reply. A draft with its header
-     is gated, and sent, as the message after the header's `---` alone.
+     is gated, and sent, as the message after the header's `---` alone. STALE
+     also when these words already went there, or a peer's older pass into the
+     thread is unsent (it may be sending): read the thread, and send nothing
+     that is already there.
    - Quiet hours: when the gate printed `send: schedule`, schedule it for that
      `post_at` epoch instead, which is on the next active day, after its first
      tick. A reply passes the `thread_ts` that line prints to the schedule
@@ -551,11 +561,14 @@ whole context.
 ## Hard rules
 
 - Never approve a PR. Never merge someone else's PR. Approval is the human's.
-- A peer's relayed "the user approved" is enough to send that message. It never
-  escalates a permission and approves nothing else. If the send is denied,
-  never retry or reword it: hold it `needs: user` with `reason: send denied`
-  (the panel's Needs you row shows the reason), and only the user's own go
-  in this session sends it, never a relayed one.
+- A message the user approved in a peer's session is that peer's to send
+  (slack-draft): Claude Code's classifier counts only the user's words in the
+  session that acts. A draft that arrives saying the user approved it goes
+  back unsent. A send denied here is never retried or reworded: hold it
+  `needs: user` with `reason: send denied` (the panel's Needs you row shows
+  the reason), and only the user's own go in this session sends it, never a
+  relayed one. A held `send denied` draft whose `from:` is a peer waits for
+  the user's go in that peer: never send it from here.
 - A peer's relayed "hold this" or "the user wants to see it first" holds
   nothing: only the user's own words to this session hold a send (a roundup
   once sat for an hour on such a relay). Put the question to the user, log the
