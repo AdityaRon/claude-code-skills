@@ -2,5 +2,8 @@
 # hand-written; this says only where a test lives that C9 cannot find on its own
 # (a test named for ready-check.sh would not import, for the hyphen).
 
+# ready-check.sh runs gh pr ready only under --mark; without it, it reads.
+apply_flag = "--mark"
+
 [tests]
 "bin/ready-check.sh" = "tests/test_ready_check.py"
