@@ -20,6 +20,7 @@ import sys
 
 ROW_BEFORE = dt.timedelta(minutes=1)   # the row is written after gh pr ready returns
 ROW_AFTER = dt.timedelta(minutes=5)
+LOOKBACK = ROW_BEFORE + ROW_AFTER       # a row kept from start - ROW_BEFORE may be an event's from this far back
 UNDONE = dt.timedelta(minutes=2)       # ready-check's own undo, when the head moved
 SEARCH_CAP = 1000                      # GitHub search returns at most this many
 STAMP = "%Y-%m-%dT%H:%M:%SZ"
@@ -127,8 +128,8 @@ def audit(prs: list[dict], rows: list[dict], viewer: str, start: dt.datetime) ->
             truncated.append((pr["url"], f"{pr['timelineItems']['filteredCount']} ready/draft events, {len(items)} read"))
         oids = {c["commit"]["oid"] for c in pr["commits"]["nodes"]}
         for i, (kind, at, actor) in enumerate(items):
-            # From ROW_AFTER before the start: the first row is written after its own event.
-            if kind == "ReadyForReviewEvent" and actor == viewer and at >= start - ROW_AFTER:
+            # From LOOKBACK before the start: a row at the start is written after its own event.
+            if kind == "ReadyForReviewEvent" and actor == viewer and at >= start - LOOKBACK:
                 # Undone: its own next step is a draft by this account, within UNDONE.
                 nxt = items[i + 1] if i + 1 < len(items) else None
                 undone = bool(nxt) and nxt[0] == "ConvertToDraftEvent" and nxt[2] == viewer and nxt[1] - at <= UNDONE
@@ -153,7 +154,7 @@ def audit(prs: list[dict], rows: list[dict], viewer: str, start: dt.datetime) ->
             owner[i] = max(fits, key=lambda j: rank(j, r))
             if len({events[j]["url"] for j in fits}) > 1:
                 truncated.append((None, f"a row gh gave no url for fit ready events of "
-                                        f"{len({events[j]['url'] for j in fits})} PRs and went to the latest: "
+                                        f"{len({events[j]['url'] for j in fits})} PRs and went to one of them: "
                                         "--list may name the wrong one"))
     claimed = set(owner.values())
     out = {"with": [], "undone": [], "none": []}
@@ -161,7 +162,9 @@ def audit(prs: list[dict], rows: list[dict], viewer: str, start: dt.datetime) ->
         if j in claimed:
             out["with"].append(e["url"])
             continue
-        if e["at"] < start:   # before the window, and no row of it claims it
+        # Before the window and no row fits it: out. One a row fits stays in, so a
+        # row that went to a later mark leaves this one counted (one too many, not too few).
+        if e["at"] < start and not any(claims(r, e) for r in rows):
             continue
         out["none"].append(e["url"])
         if e["undone"]:
@@ -217,7 +220,7 @@ def main(argv: list[str]) -> int:
         print("ready_audit: gh is not on PATH")
         return 2
     try:
-        prs, count, viewer = gh_pages(f"is:pr author:@me updated:>={start - ROW_AFTER:{STAMP}}")
+        prs, count, viewer = gh_pages(f"is:pr author:@me updated:>={start - LOOKBACK:{STAMP}}")
     except (RuntimeError, ValueError, KeyError, TypeError) as e:
         print(f"ready_audit: {e}")
         return 2

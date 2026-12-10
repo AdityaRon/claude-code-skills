@@ -171,7 +171,7 @@ description: How to write, return or delegate a PR review, answer review comment
   the commits since, unless ready-check finds only tests or top-level
   docs changed; then the handoff gives each changed test's mutation run.
   Asked how marks went: `python3 ~/.claude/skills/pr-review/bin/ready_audit.py`
-  counts this account's ready events against this machine's `--mark` rows
+  counts ready events on this account's own PRs against this machine's rows
   (`--list` names the PRs). Relay its counts and wording; "no row" is an
   upper bound, never a count of skips.
 - Then reread the diff yourself for: a guarantee the change states (prompt,
