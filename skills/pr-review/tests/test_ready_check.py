@@ -39,6 +39,8 @@ Mutations (run.py --mutate applies each and expects this file to fail):
   mark-head-unread-after: ready-check.sh: `if [[ "$NOW" != "$HEAD" ]]; then` => `if false; then`
   verdict-before-mark: ready-check.sh: `[[ $RC -eq 0 && $MARK -eq 1 && "$DRAFT" == true ]] || verdict` => `verdict`
   left-ready-unlogged: ready-check.sh: `log_row "${ROW[@]}" ||` => `false ||`
+  left-ready-before-ci-dropped: ready-check.sh: `CI=",before-ci"; echo` => `CI=""; echo`
+  left-ready-moved-from-the-review: ready-check.sh: `moved-from-${HEAD:0:12}` => `moved-from-${SHA:0:12}`
   left-ready-unread-head-logged-as-read: ready-check.sh: `else ROW=("$HEAD" "unread:` => `else ROW=("$NOW" "unread:`
   log-url-unchecked: ready-check.sh: `[[ "$url" =~ ^https://[^[:space:]]+$ ]] || url=$PR` => `true`
   head-after-mark-unchecked: ready-check.sh: `if ! [[ "$NOW" =~ $FULL_SHA ]]; then` => `if false; then`
@@ -426,6 +428,24 @@ class Mark(GhFake):
         self.assertFalse([ln for ln in out.splitlines() if ln.startswith("READY")], out)
         self.assertEqual([r[2:] for r in self.ready_log()], [["d" * 40, "unreviewed:reviewed:aaaaaaaaaaaa,moved-from-aaaaaaaaaaaa"]],
                          "the mark that stands is the one to count")
+
+    def test_a_mark_left_standing_keeps_its_basis_and_the_compared_head(self):
+        late = dict(required="NONE", all_="NOCHECKS")
+        rc, out = self.run_it("--mark", "--before-ci", "--reviewed-sha", HEAD, flip="d" * 40, undo_rc=1, **late)
+        self.assertEqual(rc, 2, out)
+        self.assertIn("before CI: the handoff owes CI's result", out)
+        self.assertEqual([r[2:] for r in self.ready_log()],
+                         [["d" * 40, "unreviewed:reviewed:aaaaaaaaaaaa,before-ci,moved-from-aaaaaaaaaaaa"]])
+        (self.dir / "logs" / "pr-ready.log").unlink()
+        rc, out = self.run_it("--mark", "--before-ci", "--reviewed-sha", HEAD, flip="HTTP 502", undo_rc=1, **late)
+        self.assertEqual([r[2:] for r in self.ready_log()],
+                         [[HEAD, "unread:reviewed:aaaaaaaaaaaa,before-ci,head-unread-after-mark"]], out)
+        (self.dir / "logs" / "pr-ready.log").unlink()
+        rc, out = self.run_it("--mark", "--reviewed-sha", "b" * 40, compare=delta("tests/test_a.py"),
+                              flip="d" * 40, undo_rc=1)
+        self.assertEqual([r[2:] for r in self.ready_log()],
+                         [["d" * 40, "unreviewed:reviewed:bbbbbbbbbbbb,moved-from-aaaaaaaaaaaa"]],
+                         "moved from the head it compared, not the reviewed sha")
 
     def test_a_mark_left_standing_with_its_head_unread_logs_the_compared_head(self):
         rc, out = self.run_it("--mark", "--reviewed-sha", HEAD, flip="error connecting to api.github.com\ncheck your internet", undo_rc=1)
