@@ -138,19 +138,23 @@ def audit(prs: list[dict], rows: list[dict], viewer: str, start: dt.datetime) ->
         if when(pr["createdAt"]) >= start and (items[0][0] == "ConvertToDraftEvent" if items else not pr["isDraft"]):
             opened_ready.append(pr["url"])
     events.sort(key=lambda e: e["at"])
-    # Each row goes to an unclaimed event it fits: one not undone first (ready-
-    # check's undo path writes no row), then the latest at or before the row (it
-    # is written after its own mark), then the first just after (a clock behind).
-    def rank(j: int, r: dict) -> tuple:
-        e = events[j]
-        t = e["at"].timestamp()
-        return (not e["undone"], t if e["at"] <= r["at"] else -t)   # before the row beats after it
+    # Each row goes to the latest unclaimed event it fits at or before it (it is
+    # written after its own mark), else the first just after (a clock behind).
+    # Time alone: where two histories fit the same times, a mark is left with no
+    # row, so "no row" can only count too many, never too few.
+    def rank(j: int, r: dict) -> float:
+        t = events[j]["at"].timestamp()
+        return t if events[j]["at"] <= r["at"] else -t   # before the row beats after it
 
     owner: dict[int, int] = {}
     for i, r in enumerate(rows):
         fits = [j for j, e in enumerate(events) if j not in owner.values() and claims(r, e)]
         if fits:
             owner[i] = max(fits, key=lambda j: rank(j, r))
+            if len({events[j]["url"] for j in fits}) > 1:
+                truncated.append((None, f"a row gh gave no url for fit ready events of "
+                                        f"{len({events[j]['url'] for j in fits})} PRs and went to the latest: "
+                                        "--list may name the wrong one"))
     claimed = set(owner.values())
     out = {"with": [], "undone": [], "none": []}
     for j, e in enumerate(events):
@@ -159,13 +163,14 @@ def audit(prs: list[dict], rows: list[dict], viewer: str, start: dt.datetime) ->
             continue
         if e["at"] < start:   # before the window, and no row of it claims it
             continue
-        out["undone" if e["undone"] else "none"].append(e["url"])
-        near = [r for i, r in enumerate(rows) if i not in owner and not r["pr"].startswith("https://")
-                and e["at"] - ROW_BEFORE <= r["at"] <= e["at"] + ROW_AFTER]
+        out["none"].append(e["url"])
+        if e["undone"]:
+            out["undone"].append(e["url"])   # shown inside "no row", never taken out of it
+        near = [r for i, r in enumerate(rows) if i not in owner and e["at"] - ROW_BEFORE <= r["at"] <= e["at"] + ROW_AFTER]
         if near:
             more = "; the PR has more than the 100 commits read" if e["commits"] > 100 else ""
-            truncated.append((e["url"], f"a row gh gave no url for sits in this ready event's window, unmatched{more}"))
-    out["events"] = len(out["with"]) + len(out["undone"]) + len(out["none"])
+            truncated.append((e["url"], f"a row sits unmatched in this ready event's window{more}"))
+    out["events"] = len(out["with"]) + len(out["none"])
     out["opened_ready"] = opened_ready
     out["unmatched"] = [r["pr"] for i, r in enumerate(rows) if i not in owner]
     out["truncated"] = truncated
@@ -218,7 +223,8 @@ def main(argv: list[str]) -> int:
         return 2
     res = audit(prs, rows, viewer, start)
     if count > len(prs):
-        res["truncated"].insert(0, (None, f"search: {count} PRs, {len(prs)} read (GitHub returns at most {SEARCH_CAP})"))
+        res["truncated"].insert(0, (None, f"search: {count} PRs, {len(prs)} read (GitHub returns at most "
+                                          f"{SEARCH_CAP}, and pages shift when a PR opens mid-read)"))
     home = os.path.expanduser("~")
     shown = "~" + path[len(home):] if path.startswith(home + os.sep) else path
     print(f"ready_audit: since {start:{STAMP}}, {len(prs)} PRs this gh account authored, "
@@ -226,10 +232,10 @@ def main(argv: list[str]) -> int:
     lines = [
         ("ready events by this account", res["events"], None),
         ("  with a --mark row", len(res["with"]), None),
-        ("  back to draft by this account within 2 min, no row (as ready-check's undo leaves it)",
-         len(res["undone"]), res["undone"]),
-        ("  no row on this machine (a mark that stood, made another way or on another machine: an upper bound)",
+        ("  no row on this machine (made another way, on another machine, or undone: an upper bound)",
          len(res["none"]), res["none"]),
+        ("    of which back to draft by this account within 2 min (as ready-check's undo leaves it)",
+         len(res["undone"]), res["undone"]),
         ("opened ready (never a draft first, so no ready event)", len(res["opened_ready"]), res["opened_ready"]),
         ("--mark rows matching no ready event", len(res["unmatched"]), res["unmatched"]),
     ]
@@ -237,7 +243,7 @@ def main(argv: list[str]) -> int:
         print(f"{label}: {n}")
         if listing and urls:
             for u in urls:
-                print(f"    {u}")
+                print(f"{' ' * (len(label) - len(label.lstrip()) + 4)}{u}")
     if bad:
         print(f"log lines not read: {bad}")
     # PR urls only with --list, so the default output stays counts.
