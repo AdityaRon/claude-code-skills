@@ -29,6 +29,7 @@ Mutations (run.py --mutate applies each and expects this file to fail):
   verdict-unshown: hub.py: `verdicts[f"{m.group(1)}/{m.group(2)}#{m.group(3)}"] = r["text"]` => `pass`
   asked-not-needs: hub.py: `"needs": bool(moved or verdict or asked)` => `"needs": bool(moved or verdict)`
   merge-not-needs: hub.py: `merge_me = p.get("decision") == "APPROVED" and p.get("merge") in MERGEABLE` => `merge_me = False`
+  needs-reason-hidden: hub.py: `"note": "needs your go" + (f": {why}" if why else "")` => `"note": "needs your go"`
   needs-unsorted: hub.py: `rows.sort(key=lambda r: (not r["needs"], r["group"] != "reviewing", short_ref(cfg, r["ref"])))` => `rows.sort(key=lambda r: short_ref(cfg, r["ref"]))`
   repo-needs-uncounted: hub.py: `c[0] += r["needs"]` => `pass`
   old-file-live: hub.py: `stale = written is None or bool(second and second + lag + LATE_GRACE <= now()) \` => `stale = written is None or False \`
@@ -308,6 +309,16 @@ class Panel(unittest.TestCase):
                 "send": "schedule", "sent_id": name, "sent_copy": str(copy), "path": str(copy), "target": "top-level",
                 "post_at": "2026-10-22T08:30:00-07:00", "passed_at": passed, "headline": f"review ask {name}",
                 "prs": ["acme/application-server#15 state=OPEN draft=no"], **extra}))
+
+    def test_a_held_draft_that_needs_the_user_says_why(self):
+        with Env(config=NAMES, now=NOW) as env:
+            self.build(env)
+            (env.state / "held" / "app-session-1761041000.000100.md").write_text(
+                "to: C0CHANONE1 top-level\nkind: reply\nneeds: user\nreason: send denied\n---\n\nShipped.\n")
+            rc, out = main_out("panel")
+            self.assertEqual(rc, 0, out)
+            notes = {n["text"]: n["note"] for n in json.loads(out)["needs"] if n["key"].startswith("held:")}
+        self.assertEqual(notes, {"Carol, could you review #14?": "needs your go", "Shipped.": "needs your go: send denied"})
 
     def test_it_sorts_what_needs_the_user_what_goes_out_and_since_the_last_look(self):
         with Env(config=NAMES, now=NOW) as env:

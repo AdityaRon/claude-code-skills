@@ -1808,7 +1808,8 @@ def panel(cfg: dict) -> dict:
         row = {"key": f"held:{p.stem}", "ref": short_ref(cfg, h["claim"]), "target": target_label(cfg, h.get("to", "")),
                "text": clip(h["first"]), "full": whole(h["body"])}
         if h.get("needs", "").strip() == "user":
-            needs.append({**row, "note": "needs your go", "age": _age(since)})
+            why = h.get("reason", "").strip()
+            needs.append({**row, "note": "needs your go" + (f": {why}" if why else ""), "age": _age(since)})
         else:
             held.append({**row, "reason": h.get("reason", "")})
     asks, routed_ = open_items(cfg)

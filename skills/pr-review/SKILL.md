@@ -86,9 +86,8 @@ description: How to write, return or delegate a PR review, answer review comment
   path and the head sha it reviewed; the poster reads the file, checks the
   head is still that sha and that the user's go names this PR, and posts
   the file verbatim. A go that does not name it: ask. A denied post or a
-  moved head: say
-  so, and the user gives the word where the draft is. Never retry a denied
-  post or reword it.
+  moved head: say so; the user gives the word where the draft is, and that
+  session posts it. Never retry a denied post or reword it.
 
 ## Delegated review
 
