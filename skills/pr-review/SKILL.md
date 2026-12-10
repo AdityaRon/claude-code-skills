@@ -170,6 +170,10 @@ description: How to write, return or delegate a PR review, answer review comment
   A commit after the review, a fix included, gets a delegated review of
   the commits since, unless ready-check finds only tests or top-level
   docs changed; then the handoff gives each changed test's mutation run.
+  Asked how marks went: `python3 ~/.claude/skills/pr-review/bin/ready_audit.py`
+  counts this account's ready events against this machine's `--mark` rows
+  (`--list` names the PRs). Relay its counts and wording; "no row" is an
+  upper bound, never a count of skips.
 - Then reread the diff yourself for: a guarantee the change states (prompt,
   docstring, comment, PR body) that some branch breaks; a round trip that
   can lose values; prose and code that disagree; an input the change makes

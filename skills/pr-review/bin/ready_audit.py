@@ -1,0 +1,212 @@
+#!/usr/bin/env python3
+"""ready_audit.py [--since YYYY-MM-DD] [--list]
+
+Counts the PRs this gh account authored that went ready for review since this
+machine's first ready-check.sh --mark row, against those rows. A ready event
+with no row here was marked some other way, or on another machine under the
+same account, so that count is an upper bound, never a count of skips. Reads
+only; prints counts, and with --list the PRs behind each.
+
+Exit 0 with the counts; 2 a usage error, or gh could not answer.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import os
+import shutil
+import subprocess
+import sys
+
+ROW_BEFORE = dt.timedelta(minutes=1)   # the row is written after gh pr ready returns
+ROW_AFTER = dt.timedelta(minutes=5)
+UNDONE = dt.timedelta(minutes=2)       # ready-check's own undo, when the head moved
+SEARCH_CAP = 1000                      # GitHub search returns at most this many
+STAMP = "%Y-%m-%dT%H:%M:%SZ"
+
+QUERY = """query($q: String!, $cursor: String) {
+  search(query: $q, type: ISSUE, first: 50, after: $cursor) {
+    issueCount
+    pageInfo { hasNextPage endCursor }
+    nodes { ... on PullRequest {
+      url isDraft createdAt
+      timelineItems(itemTypes: [READY_FOR_REVIEW_EVENT, CONVERT_TO_DRAFT_EVENT], first: 100) {
+        filteredCount
+        nodes {
+          __typename
+          ... on ReadyForReviewEvent { createdAt actor { login } }
+          ... on ConvertToDraftEvent { createdAt actor { login } }
+        }
+      }
+      commits(last: 100) { totalCount nodes { commit { oid } } }
+    } }
+  }
+  viewer { login }
+}"""
+
+
+def usage() -> str:
+    return __doc__.strip().splitlines()[0]
+
+
+def when(text: str) -> dt.datetime:
+    return dt.datetime.strptime(text, STAMP).replace(tzinfo=dt.timezone.utc)
+
+
+def log_path() -> str:
+    home = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
+    return os.path.join(home, "logs", "pr-ready.log")
+
+
+def read_rows(path: str) -> tuple[list[dict], int]:
+    """The log's rows, oldest first, and how many lines could not be read."""
+    rows, bad = [], 0
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            parts = line.rstrip("\n").split("\t")
+            try:
+                if len(parts) != 4:
+                    raise ValueError
+                rows.append({"at": when(parts[0]), "pr": parts[1], "head": parts[2], "basis": parts[3]})
+            except ValueError:
+                bad += line.strip() != ""
+    rows.sort(key=lambda r: r["at"])
+    return rows, bad
+
+
+def norm(url: str) -> str:
+    return url.strip().rstrip("/").lower()
+
+
+def gh_pages(q: str) -> tuple[list[dict], int, str]:
+    """Every PR the search returns, the search's own count, and the viewer."""
+    prs, cursor, count, viewer = [], None, 0, ""
+    while True:
+        args = ["gh", "api", "graphql", "-f", f"query={QUERY}", "-f", f"q={q}"]
+        if cursor:
+            args += ["-f", f"cursor={cursor}"]
+        p = subprocess.run(args, capture_output=True, text=True)
+        if p.returncode != 0:
+            first = (p.stderr.strip().splitlines() or ["no message"])[0]
+            raise RuntimeError(f"gh api graphql failed: {first}")
+        data = json.loads(p.stdout)["data"]
+        s = data["search"]
+        count, viewer = s["issueCount"], data["viewer"]["login"]
+        prs += [n for n in s["nodes"] if n]
+        if not s["pageInfo"]["hasNextPage"] or len(prs) >= SEARCH_CAP:
+            return prs, count, viewer
+        cursor = s["pageInfo"]["endCursor"]
+
+
+def audit(prs: list[dict], rows: list[dict], viewer: str, start: dt.datetime) -> dict:
+    events, opened_ready, truncated = [], [], []
+    for pr in prs:
+        items = sorted(((n["__typename"], when(n["createdAt"]), (n.get("actor") or {}).get("login"))
+                        for n in pr["timelineItems"]["nodes"]), key=lambda e: e[1])
+        if pr["timelineItems"]["filteredCount"] > len(items):
+            truncated.append(f"{pr['url']}: {pr['timelineItems']['filteredCount']} ready/draft events, {len(items)} read")
+        oids = {c["commit"]["oid"] for c in pr["commits"]["nodes"]}
+        for i, (kind, at, actor) in enumerate(items):
+            # From ROW_AFTER before the start: the first row is written after its own event.
+            if kind == "ReadyForReviewEvent" and actor == viewer and at >= start - ROW_AFTER:
+                back = next((a for k, a, who in items[i + 1:] if k == "ConvertToDraftEvent"), None)
+                events.append({"url": pr["url"], "at": at, "oids": oids, "commits": pr["commits"]["totalCount"],
+                               "undone": back is not None and back - at <= UNDONE})
+        # Opened ready: never a draft before its first ready/draft event, or no such event and not a draft now.
+        if when(pr["createdAt"]) >= start and (items[0][0] == "ConvertToDraftEvent" if items else not pr["isDraft"]):
+            opened_ready.append(pr["url"])
+    events.sort(key=lambda e: e["at"])
+    used, out = set(), {"with": [], "undone": [], "none": []}
+    for e in events:
+        for i, r in enumerate(rows):
+            if i in used or not e["at"] - ROW_BEFORE <= r["at"] <= e["at"] + ROW_AFTER:
+                continue
+            if norm(r["pr"]) == norm(e["url"]) or (not r["pr"].startswith("https://") and r["head"] in e["oids"]):
+                used.add(i)
+                out["with"].append(e["url"])
+                break
+        else:
+            if e["at"] < start:   # before the window, and no row of it claims it
+                continue
+            out["undone" if e["undone"] else "none"].append(e["url"])
+            if e["commits"] > 100 and any(not r["pr"].startswith("https://") for r in rows):
+                truncated.append(f"{e['url']}: {e['commits']} commits, the last 100 read for a bare-number row")
+    out["events"] = len(out["with"]) + len(out["undone"]) + len(out["none"])
+    out["opened_ready"] = opened_ready
+    out["unmatched"] = [r["pr"] for i, r in enumerate(rows) if i not in used]
+    out["truncated"] = truncated
+    return out
+
+
+def main(argv: list[str]) -> int:
+    since, listing, i = None, False, 0
+    while i < len(argv):
+        a = argv[i]
+        if a in ("-h", "--help"):
+            print(__doc__.strip())
+            return 0
+        if a == "--list":
+            listing = True
+        elif a == "--since" and i + 1 < len(argv):
+            try:
+                since = dt.datetime.strptime(argv[i + 1], "%Y-%m-%d").replace(tzinfo=dt.timezone.utc)
+            except ValueError:
+                print(f"ready_audit: --since wants YYYY-MM-DD, not {argv[i + 1]!r}")
+                return 2
+            i += 1
+        else:
+            print(usage(), file=sys.stderr)
+            return 2
+        i += 1
+    path = log_path()
+    if not os.path.isfile(path):
+        print(f"ready_audit: no --mark rows on this machine yet ({path} does not exist): nothing to compare")
+        return 0
+    rows, bad = read_rows(path)
+    if not rows:
+        print(f"ready_audit: no readable --mark rows in {path}: nothing to compare")
+        return 0
+    start = rows[0]["at"]
+    if since is not None:
+        if since < start:
+            print(f"ready_audit: --since {since:%Y-%m-%d} is before this machine's first row "
+                  f"({start:{STAMP}}); a ready event before it could have no row for that reason alone")
+            return 2
+        start = since
+    rows = [r for r in rows if r["at"] >= start - ROW_BEFORE]
+    if shutil.which("gh") is None:
+        print("ready_audit: gh is not on PATH")
+        return 2
+    try:
+        prs, count, viewer = gh_pages(f"is:pr author:@me updated:>={start:%Y-%m-%d}")
+    except (RuntimeError, ValueError, KeyError, TypeError) as e:
+        print(f"ready_audit: {e}")
+        return 2
+    res = audit(prs, rows, viewer, start)
+    if count > len(prs):
+        res["truncated"].insert(0, f"search: {count} PRs, {len(prs)} read (GitHub returns at most {SEARCH_CAP})")
+    print(f"ready_audit: since {start:{STAMP}}, {len(prs)} PRs this gh account authored, "
+          f"against {len(rows)} --mark rows in {path}")
+    lines = [
+        ("ready events by this account", res["events"], None),
+        ("  with a --mark row", len(res["with"]), None),
+        ("  back to draft within 2 min, no row (ready-check's own undo)", len(res["undone"]), res["undone"]),
+        ("  no row on this machine (marked another way, or on another machine: an upper bound)",
+         len(res["none"]), res["none"]),
+        ("opened ready (never a draft first, so no ready event)", len(res["opened_ready"]), res["opened_ready"]),
+        ("--mark rows matching no ready event", len(res["unmatched"]), res["unmatched"]),
+    ]
+    for label, n, urls in lines:
+        print(f"{label}: {n}")
+        if listing and urls:
+            for u in urls:
+                print(f"    {u}")
+    if bad:
+        print(f"log lines not read: {bad}")
+    print("truncated: " + ("; ".join(res["truncated"]) if res["truncated"] else "no"))
+    print("A row shows the mark went through ready-check, not that the review was good.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

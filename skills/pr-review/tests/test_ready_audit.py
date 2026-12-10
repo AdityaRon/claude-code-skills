@@ -1,0 +1,224 @@
+r"""ready_audit.py against a fake gh that serves GraphQL pages from FAKE_PAGES
+(a JSON list, one answer per call) and logs its arguments to FAKE_LOG.
+
+Mutations (run.py --mutate applies each and expects this file to fail):
+  row-before-2min: ready_audit.py: `ROW_BEFORE = dt.timedelta(minutes=1)` => `ROW_BEFORE = dt.timedelta(minutes=2)`
+  row-after-6min: ready_audit.py: `ROW_AFTER = dt.timedelta(minutes=5)` => `ROW_AFTER = dt.timedelta(minutes=6)`
+  undone-3min: ready_audit.py: `UNDONE = dt.timedelta(minutes=2)` => `UNDONE = dt.timedelta(minutes=3)`
+  any-actor: ready_audit.py: `and actor == viewer and` => `and`
+  window-at-start: ready_audit.py: `at >= start - ROW_AFTER:` => `at >= start:`
+  pre-window-kept: ready_audit.py: `            if e["at"] < start:   # before the window, and no row of it claims it
+                continue` => `            pass`
+  row-reused: ready_audit.py: `            if i in used or not` => `            if not`
+  no-bare-match: ready_audit.py: ` or (not r["pr"].startswith("https://") and r["head"] in e["oids"])` => ``
+  opened-ready-off: ready_audit.py: `if when(pr["createdAt"]) >= start and` => `if False and`
+  opened-ready-any-time: ready_audit.py: `if when(pr["createdAt"]) >= start and` => `if`
+  events-not-truncated: ready_audit.py: `if pr["timelineItems"]["filteredCount"] > len(items):` => `if False:`
+  one-page: ready_audit.py: `if not s["pageInfo"]["hasNextPage"] or` => `if True or`
+  since-earlier-ok: ready_audit.py: `        if since < start:` => `        if False:`
+  bad-lines-uncounted: ready_audit.py: `bad += line.strip() != ""` => `pass`
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+SCRIPT = Path(__file__).resolve().parent.parent / "bin" / "ready_audit.py"
+FAKE_GH = r"""#!/usr/bin/env python3
+import json, os, sys
+log = os.environ["FAKE_LOG"]
+with open(log, "a") as f:
+    f.write(json.dumps(sys.argv[1:]) + "\n")
+if os.environ.get("FAKE_FAIL"):
+    sys.stderr.write("HTTP 502: Bad Gateway\n")
+    sys.exit(1)
+pages = json.load(open(os.environ["FAKE_PAGES"]))
+n = sum(1 for _ in open(log)) - 1
+print(json.dumps(pages[min(n, len(pages) - 1)]))
+"""
+ME, OTHER = "me", "someone"
+A, B = "https://github.com/o/r/pull/1", "https://github.com/o/r/pull/2"
+
+
+def ev(kind: str, at: str, who: str = ME) -> dict:
+    return {"__typename": kind, "createdAt": at, "actor": {"login": who}}
+
+
+def ready(at: str, who: str = ME) -> dict:
+    return ev("ReadyForReviewEvent", at, who)
+
+
+def draft(at: str, who: str = ME) -> dict:
+    return ev("ConvertToDraftEvent", at, who)
+
+
+def pr(url: str, events=(), is_draft=False, created="2026-12-01T00:00:00Z", oids=("a" * 40,), n_events=None,
+       n_commits=None) -> dict:
+    return {"url": url, "isDraft": is_draft, "createdAt": created,
+            "timelineItems": {"filteredCount": len(events) if n_events is None else n_events, "nodes": list(events)},
+            "commits": {"totalCount": len(oids) if n_commits is None else n_commits,
+                        "nodes": [{"commit": {"oid": o}} for o in oids]}}
+
+
+def page(*prs, count=None, more=False) -> dict:
+    return {"data": {"search": {"issueCount": len(prs) if count is None else count,
+                                "pageInfo": {"hasNextPage": more, "endCursor": "c1" if more else None},
+                                "nodes": list(prs)},
+                     "viewer": {"login": ME}}}
+
+
+def row(at: str, url: str = A, head: str = "a" * 40, basis: str = "reviewed:aaaaaaaaaaaa") -> str:
+    return f"{at}\t{url}\t{head}\t{basis}\n"
+
+
+FIRST = row("2026-12-10T10:00:30Z")   # the first row: the window opens here
+
+
+class ReadyAuditTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp())
+        (self.dir / "gh").write_text(FAKE_GH)
+        (self.dir / "gh").chmod(0o755)
+        self.log = self.dir / "gh.log"
+        (self.dir / "logs").mkdir()
+        self.rows = self.dir / "logs" / "pr-ready.log"
+
+    def tearDown(self):
+        shutil.rmtree(self.dir)
+
+    def run_it(self, pages, rows: str | None = FIRST, *args, fail=False) -> tuple[int, str]:
+        if rows is not None:
+            self.rows.write_text(rows)
+        (self.dir / "pages.json").write_text(json.dumps(pages))
+        env = {**os.environ, "PATH": f"{self.dir}:{os.environ['PATH']}", "FAKE_LOG": str(self.log),
+               "FAKE_PAGES": str(self.dir / "pages.json"), "CLAUDE_CONFIG_DIR": str(self.dir)}
+        if fail:
+            env["FAKE_FAIL"] = "1"
+        p = subprocess.run(["python3", str(SCRIPT), *args], capture_output=True, text=True, env=env, timeout=30)
+        return p.returncode, p.stdout + p.stderr
+
+    def count(self, out: str, label: str) -> int:
+        lines = [ln for ln in out.splitlines() if ln.strip().startswith(label)]
+        self.assertEqual(len(lines), 1, (label, out))
+        return int(lines[0].rsplit(":", 1)[1])
+
+    def counts(self, out: str) -> tuple:
+        return tuple(self.count(out, k) for k in ("ready events", "with a --mark row", "back to draft",
+                                                   "no row on this machine", "opened ready", "--mark rows matching"))
+
+    def test_a_ready_event_with_its_row_counts_as_with_a_row(self):
+        rc, out = self.run_it([page(pr(A, [ready("2026-12-10T10:00:29Z")]))])
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.counts(out), (1, 1, 0, 0, 0, 0))
+        self.assertIn("truncated: no", out)
+
+    def test_a_ready_event_with_no_row_is_an_upper_bound_never_a_skip(self):
+        rc, out = self.run_it([page(pr(A, [ready("2026-12-10T10:00:29Z")]), pr(B, [ready("2026-12-10T12:00:00Z")]))])
+        self.assertEqual(self.counts(out), (2, 1, 0, 1, 0, 0), out)
+        self.assertIn("an upper bound", out)
+        self.assertNotIn("skip", out.lower())
+        self.assertNotIn(B, out, "counts only without --list")
+
+    def test_a_row_is_matched_from_one_minute_before_to_five_after(self):
+        rows = FIRST + row("2026-12-10T12:05:00Z", B) + row("2026-12-10T13:58:59Z", A)
+        rc, out = self.run_it([page(pr(A, [ready("2026-12-10T10:00:29Z"), ready("2026-12-10T14:00:00Z")]),
+                                    pr(B, [ready("2026-12-10T12:00:00Z")]))], rows)
+        self.assertEqual(self.counts(out), (3, 2, 0, 1, 0, 1), out)
+        rows = FIRST + row("2026-12-10T12:05:01Z", B)
+        rc, out = self.run_it([page(pr(A, [ready("2026-12-10T10:00:29Z")]), pr(B, [ready("2026-12-10T12:00:00Z")]))],
+                              rows)
+        self.assertEqual(self.counts(out), (2, 1, 0, 1, 0, 1), "a row 5 min 1 s after matches nothing")
+
+    def test_one_row_matches_one_event(self):
+        rc, out = self.run_it([page(pr(A, [ready("2026-12-10T10:00:29Z"), draft("2026-12-10T10:00:40Z", OTHER),
+                                           ready("2026-12-10T10:00:50Z")]))])
+        self.assertEqual(self.counts(out), (2, 1, 0, 1, 0, 0), out)
+
+    def test_ready_then_draft_within_two_minutes_with_no_row_is_undone(self):
+        rc, out = self.run_it([page(pr(A, [ready("2026-12-10T10:00:29Z")]),
+                                    pr(B, [ready("2026-12-10T12:00:00Z"), draft("2026-12-10T12:02:00Z"),
+                                           ready("2026-12-10T13:00:00Z"), draft("2026-12-10T13:02:01Z")]))])
+        self.assertEqual(self.counts(out), (3, 1, 1, 1, 0, 0), out)
+
+    def test_a_bare_number_row_matches_by_a_commit_of_the_pr(self):
+        rows = FIRST + row("2026-12-10T12:00:10Z", "2", "b" * 40) + row("2026-12-10T12:00:20Z", "2", "c" * 40)
+        rc, out = self.run_it([page(pr(A, [ready("2026-12-10T10:00:29Z")]),
+                                    pr(B, [ready("2026-12-10T12:00:00Z")], oids=("b" * 40,)))], rows)
+        self.assertEqual(self.counts(out), (2, 2, 0, 0, 0, 1), out)
+
+    def test_only_this_accounts_events_in_the_window_count(self):
+        rc, out = self.run_it([page(pr(A, [ready("2026-12-10T10:00:29Z"), ready("2026-12-10T11:00:00Z", OTHER)]),
+                                    pr(B, [ready("2026-12-10T09:00:00Z"), draft("2026-12-10T09:30:00Z"),
+                                           ready("2026-12-10T09:57:00Z")]))])
+        self.assertEqual(self.counts(out), (1, 1, 0, 0, 0, 0), "before the first row, and no row claims it")
+
+    def test_opened_ready_counts_apart_and_only_in_the_window(self):
+        late = "2026-12-10T11:00:00Z"
+        rc, out = self.run_it([page(pr(A, [ready("2026-12-10T10:00:29Z")]),
+                                    pr(B, created=late),
+                                    pr("https://github.com/o/r/pull/3", [draft("2026-12-10T11:05:00Z")], created=late),
+                                    pr("https://github.com/o/r/pull/4", is_draft=True, created=late),
+                                    pr("https://github.com/o/r/pull/5"),
+                                    pr("https://github.com/o/r/pull/6", [ready("2026-12-10T11:05:00Z")],
+                                       created=late))], FIRST, "--list")
+        self.assertEqual(self.counts(out)[4], 2, out)
+        self.assertIn(f"    {B}", out)
+        self.assertIn("    https://github.com/o/r/pull/3", out)
+        self.assertEqual(self.counts(out)[3], 1, "pull/6 went ready with no row")
+
+    def test_pages_are_followed_and_a_capped_search_says_so(self):
+        rc, out = self.run_it([page(pr(A, [ready("2026-12-10T10:00:29Z")]), count=1500, more=True),
+                               page(pr(B, [ready("2026-12-10T12:00:00Z")]), count=1500)])
+        self.assertEqual(self.counts(out)[:2], (2, 1), out)
+        self.assertEqual(len(self.log.read_text().splitlines()), 2)
+        self.assertIn('"cursor=c1"', self.log.read_text().splitlines()[1].replace("'", '"'))
+        self.assertIn("search: 1500 PRs, 2 read", out)
+
+    def test_more_events_than_read_say_truncated(self):
+        rc, out = self.run_it([page(pr(A, [ready("2026-12-10T10:00:29Z")], n_events=101))])
+        self.assertIn(f"truncated: {A}: 101 ready/draft events, 1 read", out)
+
+    def test_the_search_starts_at_the_first_row_and_since_only_narrows_it(self):
+        rc, out = self.run_it([page()])
+        self.assertIn("updated:>=2026-12-10", self.log.read_text())
+        rc, out = self.run_it([page()], None, "--since", "2026-12-09")
+        self.assertEqual(rc, 2, out)
+        self.assertIn("before this machine's first row", out)
+        rc, out = self.run_it([page(pr(A, [ready("2026-12-10T10:00:29Z")]),
+                                    pr(B, [ready("2026-12-12T09:00:00Z")]))],
+                              FIRST + row("2026-12-12T09:00:10Z", B), "--since", "2026-12-11")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.counts(out), (1, 1, 0, 0, 0, 0), out)
+
+    def test_no_log_means_nothing_to_compare_and_no_gh_call(self):
+        rc, out = self.run_it([page()], None)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("nothing to compare", out)
+        self.assertFalse(self.log.exists())
+
+    def test_unreadable_log_lines_are_counted_not_used(self):
+        rc, out = self.run_it([page(pr(A, [ready("2026-12-10T10:00:29Z")]))], FIRST + "garbage\n\nx\ty\n")
+        self.assertEqual(self.counts(out)[:2], (1, 1), out)
+        self.assertIn("log lines not read: 2", out)
+
+    def test_a_gh_failure_is_exit_2_with_its_first_line(self):
+        rc, out = self.run_it([page()], fail=True)
+        self.assertEqual(rc, 2, out)
+        self.assertIn("gh api graphql failed: HTTP 502: Bad Gateway", out)
+
+    def test_the_query_reads_and_never_writes(self):
+        rc, out = self.run_it([page()])
+        args = json.loads(self.log.read_text().splitlines()[0])
+        self.assertEqual(args[:2], ["api", "graphql"])
+        query = next(a for a in args if a.startswith("query="))
+        self.assertTrue(query[len("query="):].lstrip().startswith("query("), query[:40])
+        self.assertIn("filteredCount", query)
+
+
+if __name__ == "__main__":
+    unittest.main()
