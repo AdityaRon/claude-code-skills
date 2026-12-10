@@ -24,7 +24,7 @@ fold-in: expected | none
 ```
 
 `user-approved:` quotes only words the user typed in your session about this
-message; anything else is `no`.
+message, or about a batch that includes it; anything else is `no`.
 
 `kind: react` acknowledges a request GitHub already answers, such as a review
 request your posted review covers: no message, and `to:` names the request's
