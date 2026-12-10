@@ -29,7 +29,7 @@ QUERY = """query($q: String!, $cursor: String) {
     issueCount
     pageInfo { hasNextPage endCursor }
     nodes { ... on PullRequest {
-      url isDraft createdAt
+      url isDraft createdAt headRefName
       timelineItems(itemTypes: [READY_FOR_REVIEW_EVENT, CONVERT_TO_DRAFT_EVENT], first: 100) {
         filteredCount
         nodes {
@@ -86,13 +86,15 @@ def bare_number(arg: str) -> str | None:
 
 def claims(row: dict, e: dict) -> bool:
     """Whether a row can be this event's: the same url; or, for a row gh gave no
-    url for, a head that is one of the PR's commits (and its number, if it names one)."""
+    url for, a head that is one of the PR's commits and the PR's own number or
+    branch, whichever the row names."""
     if not e["at"] - ROW_BEFORE <= row["at"] <= e["at"] + ROW_AFTER:
         return False
     if row["pr"].startswith("https://"):
         return norm(row["pr"]) == norm(e["url"])
     n = bare_number(row["pr"])
-    return row["head"] in e["oids"] and (n is None or e["url"].rstrip("/").rsplit("/", 1)[-1] == n)
+    named = e["url"].rstrip("/").rsplit("/", 1)[-1] == n if n else row["pr"].strip() == e["branch"]
+    return named and row["head"] in e["oids"]
 
 
 def gh_pages(q: str) -> tuple[list[dict], int, str]:
@@ -109,7 +111,8 @@ def gh_pages(q: str) -> tuple[list[dict], int, str]:
         data = json.loads(p.stdout)["data"]
         s = data["search"]
         count, viewer = s["issueCount"], data["viewer"]["login"]
-        prs += [n for n in s["nodes"] if n]
+        seen = {pr["url"] for pr in prs}   # a PR opened mid-read shifts the pages: one may come twice
+        prs += [n for n in s["nodes"] if n and n["url"] not in seen and not seen.add(n["url"])]
         if not s["pageInfo"]["hasNextPage"] or len(prs) >= SEARCH_CAP:
             return prs, count, viewer
         cursor = s["pageInfo"]["endCursor"]
@@ -121,27 +124,33 @@ def audit(prs: list[dict], rows: list[dict], viewer: str, start: dt.datetime) ->
         items = sorted(((n["__typename"], when(n["createdAt"]), (n.get("actor") or {}).get("login"))
                         for n in pr["timelineItems"]["nodes"]), key=lambda e: e[1])
         if pr["timelineItems"]["filteredCount"] > len(items):
-            truncated.append(f"{pr['url']}: {pr['timelineItems']['filteredCount']} ready/draft events, {len(items)} read")
+            truncated.append((pr["url"], f"{pr['timelineItems']['filteredCount']} ready/draft events, {len(items)} read"))
         oids = {c["commit"]["oid"] for c in pr["commits"]["nodes"]}
         for i, (kind, at, actor) in enumerate(items):
             # From ROW_AFTER before the start: the first row is written after its own event.
             if kind == "ReadyForReviewEvent" and actor == viewer and at >= start - ROW_AFTER:
-                back = next((a for k, a, who in items[i + 1:] if k == "ConvertToDraftEvent" and who == viewer), None)
-                events.append({"url": pr["url"], "at": at, "oids": oids, "commits": pr["commits"]["totalCount"],
-                               "undone": back is not None and back - at <= UNDONE})
+                # Undone: its own next step is a draft by this account, within UNDONE.
+                nxt = items[i + 1] if i + 1 < len(items) else None
+                undone = bool(nxt) and nxt[0] == "ConvertToDraftEvent" and nxt[2] == viewer and nxt[1] - at <= UNDONE
+                events.append({"url": pr["url"], "at": at, "oids": oids, "branch": pr.get("headRefName") or "",
+                               "commits": pr["commits"]["totalCount"], "undone": undone})
         # Opened ready: never a draft before its first ready/draft event, or no such event and not a draft now.
         if when(pr["createdAt"]) >= start and (items[0][0] == "ConvertToDraftEvent" if items else not pr["isDraft"]):
             opened_ready.append(pr["url"])
     events.sort(key=lambda e: e["at"])
-    # Each row goes to the latest unclaimed event at or before it (it is written
-    # after its own mark, so an earlier mark with no row, ready-check's undo
-    # before its re-run, must not take it); failing that, the first just after.
+    # Each row goes to an unclaimed event it fits: one not undone first (ready-
+    # check's undo path writes no row), then the latest at or before the row (it
+    # is written after its own mark), then the first just after (a clock behind).
+    def rank(j: int, r: dict) -> tuple:
+        e = events[j]
+        t = e["at"].timestamp()
+        return (not e["undone"], t if e["at"] <= r["at"] else -t)   # before the row beats after it
+
     owner: dict[int, int] = {}
     for i, r in enumerate(rows):
         fits = [j for j, e in enumerate(events) if j not in owner.values() and claims(r, e)]
-        before = [j for j in fits if events[j]["at"] <= r["at"]]
         if fits:
-            owner[i] = max(before, key=lambda j: events[j]["at"]) if before else min(fits, key=lambda j: events[j]["at"])
+            owner[i] = max(fits, key=lambda j: rank(j, r))
     claimed = set(owner.values())
     out = {"with": [], "undone": [], "none": []}
     for j, e in enumerate(events):
@@ -154,9 +163,8 @@ def audit(prs: list[dict], rows: list[dict], viewer: str, start: dt.datetime) ->
         near = [r for i, r in enumerate(rows) if i not in owner and not r["pr"].startswith("https://")
                 and e["at"] - ROW_BEFORE <= r["at"] <= e["at"] + ROW_AFTER]
         if near:
-            why = "its head is past the last 100 commits read" if e["commits"] > 100 else \
-                "its head is not among the PR's commits now (a force-push?)"
-            truncated.append(f"{e['url']}: a row gh gave no url for is in this event's window, unmatched: {why}")
+            more = "; the PR has more than the 100 commits read" if e["commits"] > 100 else ""
+            truncated.append((e["url"], f"a row gh gave no url for sits in this ready event's window, unmatched{more}"))
     out["events"] = len(out["with"]) + len(out["undone"]) + len(out["none"])
     out["opened_ready"] = opened_ready
     out["unmatched"] = [r["pr"] for i, r in enumerate(rows) if i not in owner]
@@ -210,7 +218,7 @@ def main(argv: list[str]) -> int:
         return 2
     res = audit(prs, rows, viewer, start)
     if count > len(prs):
-        res["truncated"].insert(0, f"search: {count} PRs, {len(prs)} read (GitHub returns at most {SEARCH_CAP})")
+        res["truncated"].insert(0, (None, f"search: {count} PRs, {len(prs)} read (GitHub returns at most {SEARCH_CAP})"))
     home = os.path.expanduser("~")
     shown = "~" + path[len(home):] if path.startswith(home + os.sep) else path
     print(f"ready_audit: since {start:{STAMP}}, {len(prs)} PRs this gh account authored, "
@@ -220,7 +228,7 @@ def main(argv: list[str]) -> int:
         ("  with a --mark row", len(res["with"]), None),
         ("  back to draft by this account within 2 min, no row (as ready-check's undo leaves it)",
          len(res["undone"]), res["undone"]),
-        ("  no row on this machine (marked another way, or on another machine: an upper bound)",
+        ("  no row on this machine (a mark that stood, made another way or on another machine: an upper bound)",
          len(res["none"]), res["none"]),
         ("opened ready (never a draft first, so no ready event)", len(res["opened_ready"]), res["opened_ready"]),
         ("--mark rows matching no ready event", len(res["unmatched"]), res["unmatched"]),
@@ -232,7 +240,9 @@ def main(argv: list[str]) -> int:
                 print(f"    {u}")
     if bad:
         print(f"log lines not read: {bad}")
-    print("truncated: " + ("; ".join(res["truncated"]) if res["truncated"] else "no"))
+    # PR urls only with --list, so the default output stays counts.
+    notes = [f"{u}: {why}" if (u and listing) else why for u, why in res["truncated"]]
+    print("truncated: " + ("; ".join(notes) if notes else "no"))
     print("A row shows the mark went through ready-check, not that the review was good.")
     return 0
 

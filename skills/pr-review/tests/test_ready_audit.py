@@ -9,19 +9,29 @@ Mutations (run.py --mutate applies each and expects this file to fail):
   window-at-start: ready_audit.py: `at >= start - ROW_AFTER:` => `at >= start:`
   pre-window-kept: ready_audit.py: `        if e["at"] < start:   # before the window, and no row of it claims it` => `        if False:`
   row-reused: ready_audit.py: `fits = [j for j, e in enumerate(events) if j not in owner.values() and claims(r, e)]` => `fits = [j for j, e in enumerate(events) if claims(r, e)]`
-  row-to-the-earliest: ready_audit.py: `owner[i] = max(before, key=lambda j: events[j]["at"]) if before else` => `owner[i] = min(fits, key=lambda j: events[j]["at"]) if before else`
-  bare-number-unchecked: ready_audit.py: ` and (n is None or e["url"].rstrip("/").rsplit("/", 1)[-1] == n)` => ``
-  undone-by-anyone: ready_audit.py: `if k == "ConvertToDraftEvent" and who == viewer)` => `if k == "ConvertToDraftEvent")`
   bare-near-unsaid: ready_audit.py: `        if near:` => `        if False:`
   search-from-the-date: ready_audit.py: `updated:>={start - ROW_AFTER:{STAMP}}` => `updated:>={start:%Y-%m-%d}`
   url-case-kept: ready_audit.py: `return url.strip().rstrip("/").lower()` => `return url`
-  no-bare-match: ready_audit.py: `    return row["head"] in e["oids"] and` => `    return False and`
   opened-ready-off: ready_audit.py: `if when(pr["createdAt"]) >= start and` => `if False and`
   opened-ready-any-time: ready_audit.py: `if when(pr["createdAt"]) >= start and` => `if`
   events-not-truncated: ready_audit.py: `if pr["timelineItems"]["filteredCount"] > len(items):` => `if False:`
   one-page: ready_audit.py: `if not s["pageInfo"]["hasNextPage"] or` => `if True or`
   since-earlier-ok: ready_audit.py: `        if since < start:` => `        if False:`
   bad-lines-uncounted: ready_audit.py: `bad += line.strip() != ""` => `pass`
+  row-to-the-earliest: ready_audit.py: `return (not e["undone"], t if e["at"] <= r["at"] else -t)` => `return (not e["undone"], -t)`
+  row-after-first: ready_audit.py: `return (not e["undone"], t if e["at"] <= r["at"] else -t)` => `return (not e["undone"], -t if e["at"] <= r["at"] else t)`
+  row-to-an-undone: ready_audit.py: `return (not e["undone"], t if` => `return (True, t if`
+  bare-number-unchecked: ready_audit.py: `named = e["url"].rstrip("/").rsplit("/", 1)[-1] == n if n else row["pr"].strip() == e["branch"]` => `named = True`
+  branch-unchecked: ready_audit.py: `if n else row["pr"].strip() == e["branch"]` => `if n else True`
+  no-bare-match: ready_audit.py: `    return named and row["head"] in e["oids"]` => `    return False`
+  undone-by-anyone: ready_audit.py: `nxt[0] == "ConvertToDraftEvent" and nxt[2] == viewer and` => `nxt[0] == "ConvertToDraftEvent" and`
+  undone-any-later-draft: ready_audit.py: `nxt = items[i + 1] if i + 1 < len(items) else None` => `nxt = next((x for x in items[i + 1:] if x[0] == "ConvertToDraftEvent" and x[2] == viewer), None)`
+  pages-not-deduped: ready_audit.py: `if n and n["url"] not in seen and not seen.add(n["url"])]` => `if n]`
+  urls-by-default: ready_audit.py: `if (u and listing) else why` => `if u else why`
+  near-claimed-rows: ready_audit.py: `near = [r for i, r in enumerate(rows) if i not in owner and` => `near = [r for i, r in enumerate(rows) if`
+  home-shown-whole: ready_audit.py: `shown = "~" + path[len(home):] if path.startswith(home + os.sep) else path` => `shown = path`
+  any-author: ready_audit.py: `f"is:pr author:@me updated:>=` => `f"is:pr updated:>=`
+  since-a-day-early-ok: ready_audit.py: `        if since < start:` => `        if since < start - dt.timedelta(days=1):`
 """
 from __future__ import annotations
 
@@ -64,8 +74,8 @@ def draft(at: str, who: str = ME) -> dict:
 
 
 def pr(url: str, events=(), is_draft=False, created="2026-12-01T00:00:00Z", oids=("a" * 40,), n_events=None,
-       n_commits=None) -> dict:
-    return {"url": url, "isDraft": is_draft, "createdAt": created,
+       n_commits=None, branch="") -> dict:
+    return {"url": url, "isDraft": is_draft, "createdAt": created, "headRefName": branch,
             "timelineItems": {"filteredCount": len(events) if n_events is None else n_events, "nodes": list(events)},
             "commits": {"totalCount": len(oids) if n_commits is None else n_commits,
                         "nodes": [{"commit": {"oid": o}} for o in oids]}}
@@ -97,7 +107,7 @@ class ReadyAuditTest(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.dir)
 
-    def run_it(self, pages, rows: str | None = FIRST, *args, fail=False) -> tuple[int, str]:
+    def run_it(self, pages, rows: str | None = FIRST, *args, fail=False, home=None) -> tuple[int, str]:
         if rows is not None:
             self.rows.write_text(rows)
         (self.dir / "pages.json").write_text(json.dumps(pages))
@@ -105,6 +115,8 @@ class ReadyAuditTest(unittest.TestCase):
                "FAKE_PAGES": str(self.dir / "pages.json"), "CLAUDE_CONFIG_DIR": str(self.dir)}
         if fail:
             env["FAKE_FAIL"] = "1"
+        if home:
+            env["HOME"] = home
         p = subprocess.run([sys.executable, str(SCRIPT), *args], capture_output=True, text=True, env=env, timeout=30)
         return p.returncode, p.stdout + p.stderr
 
@@ -165,6 +177,46 @@ class ReadyAuditTest(unittest.TestCase):
                                            ready("2026-12-10T14:00:00Z"), draft("2026-12-10T14:01:30Z", OTHER)]))])
         self.assertEqual(self.counts(out), (4, 1, 1, 2, 0, 0), "a draft by another account is no undo of ours")
 
+    def test_undone_is_the_events_own_next_step(self):
+        rc, out = self.run_it([page(pr(A, [ready("2026-12-10T10:00:29Z")]),
+                                    pr(B, [ready("2026-12-10T12:00:00Z"), draft("2026-12-10T12:00:30Z", OTHER),
+                                           ready("2026-12-10T12:00:45Z"), draft("2026-12-10T12:01:30Z")]))])
+        self.assertEqual(self.counts(out), (3, 1, 1, 1, 0, 0), "12:00 was drafted by another account: no undo")
+        rc, out = self.run_it([page(pr(A, [ready("2026-12-10T10:00:29Z")]),
+                                    pr(B, [ready("2026-12-10T12:00:00Z"), draft("2026-12-10T12:00:30Z", OTHER),
+                                           ready("2026-12-10T12:00:45Z", OTHER), draft("2026-12-10T12:01:30Z")]))])
+        self.assertEqual(self.counts(out), (2, 1, 0, 1, 0, 0), out)
+
+    def test_a_branch_row_goes_only_to_its_branch(self):
+        rows = FIRST + row("2026-12-10T12:00:05Z", "feature-a", "b" * 40)
+        rc, out = self.run_it([page(pr(A, [ready("2026-12-10T10:00:29Z")]),
+                                    pr(B, [ready("2026-12-10T12:00:00Z")], oids=("b" * 40,), branch="feature-a"),
+                                    pr("https://github.com/o/r/pull/3", [ready("2026-12-10T12:00:03Z")],
+                                       oids=("b" * 40, "c" * 40), branch="feature-b"))], rows, "--list")
+        self.assertEqual(self.counts(out), (3, 2, 0, 1, 0, 0), out)
+        self.assertEqual(self.listed(out, "no row on this machine"), ["https://github.com/o/r/pull/3"], out)
+
+    def test_a_row_stamped_before_its_event_still_skips_an_undone_one(self):
+        rows = FIRST + row("2026-12-10T12:00:10Z", B)
+        rc, out = self.run_it([page(pr(A, [ready("2026-12-10T10:00:29Z")]),
+                                    pr(B, [ready("2026-12-10T12:00:00Z"), draft("2026-12-10T12:00:03Z"),
+                                           ready("2026-12-10T12:00:20Z")]))], rows)
+        self.assertEqual(self.counts(out), (3, 2, 1, 0, 0, 0), "a clock behind GitHub's: the row is the re-run's")
+        rows = FIRST + row("2026-12-10T11:59:30Z", B)
+        rc, out = self.run_it([page(pr(A, [ready("2026-12-10T10:00:29Z")]), pr(B, [ready("2026-12-10T12:00:00Z")]))],
+                              rows)
+        self.assertEqual(self.counts(out), (2, 2, 0, 0, 0, 0), "30 s early is within the minute")
+
+    def test_a_pr_served_on_two_pages_counts_once(self):
+        rc, out = self.run_it([page(pr(A, [ready("2026-12-10T10:00:29Z")]), pr(B), more=True),
+                               page(pr(B), pr("https://github.com/o/r/pull/3"))])
+        self.assertIn("3 PRs this gh account authored", out)
+        self.assertEqual(self.counts(out)[:2], (1, 1), out)
+
+    def test_the_log_path_shows_home_as_a_tilde(self):
+        rc, out = self.run_it([page()], FIRST, home=str(self.dir))
+        self.assertIn("--mark rows in ~/logs/pr-ready.log", out)
+
     def test_a_row_goes_to_the_latest_event_before_it(self):
         rows = FIRST + row("2026-12-10T12:01:05Z", B)
         rc, out = self.run_it([page(pr(A, [ready("2026-12-10T10:00:29Z")]),
@@ -187,7 +239,7 @@ class ReadyAuditTest(unittest.TestCase):
                                        oids=("a" * 40, "b" * 40)),
                                     pr(B, [ready("2026-12-10T12:00:00Z")], oids=("b" * 40,)),
                                     pr("https://github.com/o/r/pull/3", [ready("2026-12-10T13:00:00Z")],
-                                       oids=("e" * 40,)))], rows, "--list")
+                                       oids=("e" * 40,), branch="fix-x"))], rows, "--list")
         self.assertEqual(self.counts(out), (4, 3, 0, 1, 0, 0), "#2's row is pull/2's, not pull/1's; a branch row by sha")
         self.assertEqual(self.listed(out, "no row on this machine"), [A], out)
 
@@ -196,10 +248,18 @@ class ReadyAuditTest(unittest.TestCase):
         rc, out = self.run_it([page(pr(A, [ready("2026-12-10T10:00:29Z")]),
                                     pr(B, [ready("2026-12-10T12:00:00Z")], oids=("f" * 40,)))], rows)
         self.assertEqual(self.counts(out), (2, 1, 0, 1, 0, 1), out)
-        self.assertIn(f"{B}: a row gh gave no url for is in this event's window, unmatched: its head is not among", out)
+        self.assertIn("truncated: a row gh gave no url for sits in this ready event's window, unmatched\n", out)
+        self.assertNotIn(B, out, "counts only without --list")
         rc, out = self.run_it([page(pr(A, [ready("2026-12-10T10:00:29Z")]),
-                                    pr(B, [ready("2026-12-10T12:00:00Z")], oids=("f" * 40,), n_commits=250))], rows)
-        self.assertIn("its head is past the last 100 commits read", out)
+                                    pr(B, [ready("2026-12-10T12:00:00Z")], oids=("f" * 40,), n_commits=250))],
+                              rows, "--list")
+        self.assertIn(f"{B}: a row gh gave no url for sits in this ready event's window, unmatched; the PR has more", out)
+        rows = FIRST + row("2026-12-10T12:00:10Z", "2", "b" * 40) + row("2026-12-10T12:00:20Z", "1", "a" * 40)
+        rc, out = self.run_it([page(pr(A, [ready("2026-12-10T10:00:29Z"), ready("2026-12-10T12:00:15Z")]),
+                                    pr(B, [ready("2026-12-10T12:00:00Z")], oids=("b" * 40,)),
+                                    pr("https://github.com/o/r/pull/3", [ready("2026-12-10T12:00:05Z")]))], rows)
+        self.assertEqual(self.counts(out), (4, 3, 0, 1, 0, 0), out)
+        self.assertIn("truncated: no", out, "rows other events claimed are no note")
 
     def test_a_url_row_matches_whatever_its_case_or_trailing_slash(self):
         rows = FIRST + row("2026-12-10T12:00:10Z", B.upper().replace("HTTPS", "https") + "/")
@@ -237,11 +297,16 @@ class ReadyAuditTest(unittest.TestCase):
 
     def test_more_events_than_read_say_truncated(self):
         rc, out = self.run_it([page(pr(A, [ready("2026-12-10T10:00:29Z")], n_events=101))])
+        self.assertIn("truncated: 101 ready/draft events, 1 read", out)
+        rc, out = self.run_it([page(pr(A, [ready("2026-12-10T10:00:29Z")], n_events=101))], FIRST, "--list")
         self.assertIn(f"truncated: {A}: 101 ready/draft events, 1 read", out)
 
     def test_the_search_starts_at_the_first_row_and_since_only_narrows_it(self):
         rc, out = self.run_it([page()])
-        self.assertIn("updated:>=2026-12-10T09:55:30Z", self.log.read_text(), "5 min before the first row")
+        self.assertIn("q=is:pr author:@me updated:>=2026-12-10T09:55:30Z", self.log.read_text(),
+                      "this account's PRs, from 5 min before the first row")
+        rc, out = self.run_it([page()], None, "--since", "2026-12-10")
+        self.assertEqual(rc, 2, "midnight is before the first row, the same day")
         rc, out = self.run_it([page()], None, "--since", "2026-12-09")
         self.assertEqual(rc, 2, out)
         self.assertIn("before this machine's first row", out)
