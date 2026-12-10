@@ -123,7 +123,7 @@ read. That is not a pass.
 
 | # | convention | the check |
 |---|---|---|
-| C1 | read-only by default; a write needs `--apply`, and without it prints what would change | a script with a write verb names `--apply`, and a dry-run test exists (not whether each write sits behind it) |
+| C1 | read-only by default; a write needs `--apply` (or forge.toml's `apply_flag`), and without it prints what would change | a script with a write verb (gh's write subcommands included) names that flag, and a dry-run test exists (not whether each write sits behind it) |
 | C2 | SQL read-only in layers: role, READ ONLY, allowlist, nested-write scan | `--self-test` exists and passes |
 | C3 | no stored credentials; borrowed identity; secrets by env or stdin | no secret-named flag, argv secret or secret shape |
 | C4 | a write and its audit row in one transaction | a test says so |
