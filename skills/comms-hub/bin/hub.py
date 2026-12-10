@@ -1277,6 +1277,9 @@ LOG_KINDS = ("sent", "scheduled", "withdrawn", "reacted", "routed", "returned", 
 # Shown, they would fill the day's events and make a quiet tick read "3 items".
 UNSHOWN = ("scan", "todo", "done")
 TEXT_MAX = 80
+# A held draft's reason, in words the comms session wrote: on the pane's row
+# beside ref and target, so shorter than the text.
+REASON_MAX = 60
 FULL_MAX = 2000  # a draft's whole message in the panel's expanded view
 NOT_TEXT = (
     (re.compile(r"\b[CDGU](?=[A-Z0-9]*\d)[A-Z0-9]{8,}\b"), "a Slack id (pass it as --target)"),
@@ -1675,11 +1678,11 @@ def going_out(cfg: dict) -> list[dict]:
     return sorted(out, key=lambda g: g["post"])
 
 
-def clip(text: str) -> str:
+def clip(text: str, limit: int = TEXT_MAX) -> str:
     """A draft's first line at the 80 characters a log row's text may hold: a
     draft written as one paragraph once put ~700 characters in a held row."""
     text = " ".join((text or "").split())
-    return text if len(text) <= TEXT_MAX else text[:TEXT_MAX - 1].rstrip() + "…"
+    return text if len(text) <= limit else text[:limit - 1].rstrip() + "…"
 
 
 def whole(text: str) -> str:
@@ -1808,10 +1811,10 @@ def panel(cfg: dict) -> dict:
         row = {"key": f"held:{p.stem}", "ref": short_ref(cfg, h["claim"]), "target": target_label(cfg, h.get("to", "")),
                "text": clip(h["first"]), "full": whole(h["body"])}
         if h.get("needs", "").strip() == "user":
-            why = h.get("reason", "").strip()
-            needs.append({**row, "note": "needs your go" + (f": {why}" if why else ""), "age": _age(since)})
+            why = clip(h.get("reason", ""), REASON_MAX)   # in brackets: the row puts ": text" after it
+            needs.append({**row, "note": "needs your go" + (f" ({why})" if why else ""), "age": _age(since)})
         else:
-            held.append({**row, "reason": h.get("reason", "")})
+            held.append({**row, "reason": clip(h.get("reason", ""), REASON_MAX)})
     asks, routed_ = open_items(cfg)
     # A review row whose PR the last check saw answered (you approved or asked
     # for changes, or it merged or closed) leaves now, not at the next scan.

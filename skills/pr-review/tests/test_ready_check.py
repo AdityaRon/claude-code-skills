@@ -88,7 +88,7 @@ case "$1 $2" in
   "pr view")
     [[ " $* " == *" baseRefName "* ]] && { echo main; exit 0; }
     [[ " $* " == *" isDraft "* ]] && { echo "${FAKE_DRAFT:-false}"; exit 0; }
-    [[ " $* " == *" url "* ]] && { printf '%b\n' "${FAKE_URL:-https://github.com/acme/app/pull/17}"; exit 0; }
+    [[ " $* " == *" url "* ]] && { printf '%s\n' "${CI-unset}" >> "$FAKE_LOG.ci"; printf '%b\n' "${FAKE_URL:-https://github.com/acme/app/pull/17}"; exit 0; }
     [[ -n "$FAKE_HEAD" ]] || { echo "no pull requests found" >&2; exit 1; }
     if [[ -f "$FAKE_LOG.flip" ]]; then printf '%b\n' "$FAKE_FLIP"
     elif grep -q headRefOid "$FAKE_LOG.views" 2>/dev/null && [[ -n "${FAKE_HEAD2:-}" ]]; then echo "$FAKE_HEAD2"
@@ -426,8 +426,9 @@ class Mark(GhFake):
         self.assertIn("could not put it back to draft", out)
         self.assertIn("run gh pr ready 17 --undo", out)
         self.assertFalse([ln for ln in out.splitlines() if ln.startswith("READY")], out)
-        self.assertEqual([r[2:] for r in self.ready_log()], [["d" * 40, "unreviewed:reviewed:aaaaaaaaaaaa,moved-from-aaaaaaaaaaaa"]],
+        self.assertEqual([r[2:] for r in self.ready_log()], [["d" * 40, "unreviewed:reviewed:aaaaaaaaaaaa,ci-unread,moved-from-aaaaaaaaaaaa"]],
                          "the mark that stands is the one to count")
+        self.assertIn("CI was not read at " + "d" * 40, out)
 
     def test_a_mark_left_standing_keeps_its_basis_and_the_compared_head(self):
         late = dict(required="NONE", all_="NOCHECKS")
@@ -435,7 +436,7 @@ class Mark(GhFake):
         self.assertEqual(rc, 2, out)
         self.assertIn("before CI: the handoff owes CI's result", out)
         self.assertEqual([r[2:] for r in self.ready_log()],
-                         [["d" * 40, "unreviewed:reviewed:aaaaaaaaaaaa,before-ci,moved-from-aaaaaaaaaaaa"]])
+                         [["d" * 40, "unreviewed:reviewed:aaaaaaaaaaaa,before-ci,ci-unread,moved-from-aaaaaaaaaaaa"]])
         (self.dir / "logs" / "pr-ready.log").unlink()
         rc, out = self.run_it("--mark", "--before-ci", "--reviewed-sha", HEAD, flip="HTTP 502", undo_rc=1, **late)
         self.assertEqual([r[2:] for r in self.ready_log()],
@@ -444,7 +445,7 @@ class Mark(GhFake):
         rc, out = self.run_it("--mark", "--reviewed-sha", "b" * 40, compare=delta("tests/test_a.py"),
                               flip="d" * 40, undo_rc=1)
         self.assertEqual([r[2:] for r in self.ready_log()],
-                         [["d" * 40, "unreviewed:reviewed:bbbbbbbbbbbb,moved-from-aaaaaaaaaaaa"]],
+                         [["d" * 40, "unreviewed:reviewed:bbbbbbbbbbbb,ci-unread,moved-from-aaaaaaaaaaaa"]],
                          "moved from the head it compared, not the reviewed sha")
 
     def test_a_mark_left_standing_with_its_head_unread_logs_the_compared_head(self):
@@ -454,6 +455,16 @@ class Mark(GhFake):
         rows = self.ready_log()
         self.assertEqual([r[2:] for r in rows], [[HEAD, "unread:reviewed:aaaaaaaaaaaa,head-unread-after-mark"]],
                          "gh's words never go in a column, and the row is one line")
+
+    def test_a_ci_variable_from_the_runner_reaches_gh_unchanged(self):
+        os.environ["CI"] = "true"
+        try:
+            rc, out = self.run_it("--mark", "--reviewed-sha", HEAD, flip="d" * 40, undo_rc=1)
+        finally:
+            del os.environ["CI"]
+        self.assertEqual(rc, 2, out)
+        self.assertEqual(Path(f"{self.log}.ci").read_text().split(), ["true"])
+        self.assertNotIn("before-ci", self.ready_log()[0][3])
 
     def test_a_url_gh_cannot_give_is_logged_as_the_pr(self):
         self.run_it("--mark", "--reviewed-sha", HEAD, url="HTTP 502\tbad")

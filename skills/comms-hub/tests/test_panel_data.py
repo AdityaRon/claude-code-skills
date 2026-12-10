@@ -29,7 +29,9 @@ Mutations (run.py --mutate applies each and expects this file to fail):
   verdict-unshown: hub.py: `verdicts[f"{m.group(1)}/{m.group(2)}#{m.group(3)}"] = r["text"]` => `pass`
   asked-not-needs: hub.py: `"needs": bool(moved or verdict or asked)` => `"needs": bool(moved or verdict)`
   merge-not-needs: hub.py: `merge_me = p.get("decision") == "APPROVED" and p.get("merge") in MERGEABLE` => `merge_me = False`
-  needs-reason-hidden: hub.py: `"note": "needs your go" + (f": {why}" if why else "")` => `"note": "needs your go"`
+  needs-reason-hidden: hub.py: `"note": "needs your go" + (f" ({why})" if why else "")` => `"note": "needs your go"`
+  needs-reason-unclipped: hub.py: `why = clip(h.get("reason", ""), REASON_MAX)` => `why = h.get("reason", "").strip()`
+  held-reason-unclipped: hub.py: `held.append({**row, "reason": clip(h.get("reason", ""), REASON_MAX)})` => `held.append({**row, "reason": h.get("reason", "")})`
   needs-unsorted: hub.py: `rows.sort(key=lambda r: (not r["needs"], r["group"] != "reviewing", short_ref(cfg, r["ref"])))` => `rows.sort(key=lambda r: short_ref(cfg, r["ref"]))`
   repo-needs-uncounted: hub.py: `c[0] += r["needs"]` => `pass`
   old-file-live: hub.py: `stale = written is None or bool(second and second + lag + LATE_GRACE <= now()) \` => `stale = written is None or False \`
@@ -128,7 +130,7 @@ Mutations (run.py --mutate applies each and expects this file to fail):
   going-full-first-line: hub.py: `"full": whole(d["body"]), "status"` => `"full": d["first"], "status"`
   full-uncapped: hub.py: `return text if len(text) <= FULL_MAX else` => `return text if True else`
   full-blank-runs: hub.py: `text = re.sub(r"\n\s*\n", "\n\n", (text or "").strip())` => `text = (text or "").strip()`
-  clip-off-by-one: hub.py: `text[:TEXT_MAX - 1].rstrip() + "…"` => `text[:TEXT_MAX].rstrip() + "…"`
+  clip-off-by-one: hub.py: `text[:limit - 1].rstrip() + "…"` => `text[:limit].rstrip() + "…"`
   kindless-refused: hub.py: `if args.kind is None:` => `if False:`
   kindless-text-dropped: hub.py: `args.detail = " ".join(x for x in (text, args.detail) if x)` => `pass`
   kindless-id-refused: hub.py: `text = "a note whose text is in the detail"` => `pass`
@@ -318,7 +320,24 @@ class Panel(unittest.TestCase):
             rc, out = main_out("panel")
             self.assertEqual(rc, 0, out)
             notes = {n["text"]: n["note"] for n in json.loads(out)["needs"] if n["key"].startswith("held:")}
-        self.assertEqual(notes, {"Carol, could you review #14?": "needs your go", "Shipped.": "needs your go: send denied"})
+        self.assertEqual(notes, {"Carol, could you review #14?": "needs your go", "Shipped.": "needs your go (send denied)"})
+
+    def test_a_long_reason_is_clipped_on_both_lists(self):
+        why = "the user asked to hold this until the release notes are out, " * 3
+        with Env(config=NAMES, now=NOW) as env:
+            self.build(env)
+            held = env.state / "held"
+            (held / "app-session-1761041000.000100.md").write_text(
+                f"to: C0CHANONE1 top-level\nkind: reply\nneeds: user\nreason: {why}\n---\n\nShipped.\n")
+            (held / "app-session-1761041000.000200.md").write_text(
+                f"to: C0CHANONE1 top-level\nkind: reply\nreason: {why}\n---\n\nLater.\n")
+            rc, out = main_out("panel")
+            self.assertEqual(rc, 0, out)
+            p = json.loads(out)
+        note = next(n["note"] for n in p["needs"] if n["text"] == "Shipped.")
+        reason = next(h["reason"] for h in p["held"] if h["text"] == "Later.")
+        self.assertEqual(reason, why[:59].rstrip() + "…")
+        self.assertEqual(note, f"needs your go ({reason})")
 
     def test_it_sorts_what_needs_the_user_what_goes_out_and_since_the_last_look(self):
         with Env(config=NAMES, now=NOW) as env:
