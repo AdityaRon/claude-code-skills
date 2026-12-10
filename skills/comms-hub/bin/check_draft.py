@@ -553,12 +553,14 @@ def record_sent(args, cfg) -> int:
     # A scheduled reply cannot move the count before post_at, so it records at
     # once and the morning step confirms it landed. Refusing it left every
     # scheduled reply without a sent_id, missing from --scheduled (1 of 3 shown
-    # on 2026-10-28).
-    if stamp["target"].startswith("reply:") and not args.replies and stamp["send"] != "schedule":
+    # on 2026-10-28). Scheduled is the id a schedule call returns: a gate that
+    # planned a schedule, then a live send, gives a ts, and its count is read.
+    scheduled = stamp["send"] == "schedule" and not hub.slack_ts(args.record_sent)
+    if stamp["target"].startswith("reply:") and not args.replies and not scheduled:
         print("FAIL: a reply is confirmed by its parent's reply count: re-read the thread and pass "
               "--replies BEFORE AFTER (the send tool says OK either way); nothing recorded")
         return 1
-    if args.replies and stamp["send"] == "schedule":
+    if args.replies and scheduled:
         print("note: --replies is not read for a scheduled message: its count cannot move before it posts")
     elif args.replies:
         before, after = args.replies

@@ -3,7 +3,7 @@ r"""check_draft.py: shape, live state, send mode, freshness, the sent record.
 Mutations (run.py --mutate applies each and expects this file to fail):
   em-dash-ok: check_draft.py: `if EM_DASH in line:` => `if False:`
   header-counted: check_draft.py: `return (data[m.end():].lstrip(b"\n"), True) if m else (data, False)` => `return data, bool(m)`
-  scheduled-reply-refused: check_draft.py: `and not args.replies and stamp["send"] != "schedule":` => `and not args.replies:`
+  scheduled-reply-refused: check_draft.py: `and not args.replies and not scheduled:` => `and not args.replies:`
   regate-unmarked: check_draft.py: `regate_of = mark_regate(cfg, args.file, True)` => `regate_of = None`
   claim-move-unmarked: check_draft.py: `regate_of = mark_regate(cfg, args.file, False)` => `regate_of = None`
   regate-after-post-unseen: check_draft.py: `if post and post <= hub.now():` => `if False:`
@@ -45,7 +45,7 @@ Mutations (run.py --mutate applies each and expects this file to fail):
   assignment-missed: check_draft.py: `|(?i:[a-z_]*(?:key|token|secret|password)\\?[\"']?\s*[=:]\s*\\?[\"']?(?![A-Za-z0-9/+=]{30}EXAMPLEKEY(?![\w./+-]))[\w./+-]{8,})` => ``
   mention-map-ignored: check_draft.py: `login = logins.get(sid)` => `login = None`
   answers-unchecked: check_draft.py: `if args.answers and args.reply != max(args.answers, key=ts_key):` => `if False:`
-  replies-optional: check_draft.py: `if stamp["target"].startswith("reply:") and not args.replies and stamp["send"] != "schedule":` => `if False:`
+  replies-optional: check_draft.py: `if stamp["target"].startswith("reply:") and not args.replies and not scheduled:` => `if False:`
   send-unconfirmed: check_draft.py: `if after <= before:` => `if False:`
   context-unlogged: check_draft.py: `hub.log_event(cfg, verb, text,` => `hub.log_event(cfg, verb, "message",`
   posted-still-listed: hub.py: `if parse_time(s.get("post_at")) <= now_:` => `if False:`
@@ -87,7 +87,8 @@ Mutations (run.py --mutate applies each and expects this file to fail):
   held-unowned-by-anyone: check_draft.py: `(out if owner == sender or` => `(out if not owner or owner == sender or`
   held-own-kept: check_draft.py: `(out if owner == sender or h.name` => `(out if h.name`
   merges-path-kept: check_draft.py: `merges=[os.path.basename(m) for m in args.merges])` => `merges=list(args.merges))`
-  scheduled-count-checked: check_draft.py: `if args.replies and stamp["send"] == "schedule":` => `if False:`
+  scheduled-count-checked: check_draft.py: `if args.replies and scheduled:` => `if False:`
+  live-send-read-as-scheduled: check_draft.py: `scheduled = stamp["send"] == "schedule" and not hub.slack_ts(args.record_sent)` => `scheduled = stamp["send"] == "schedule"`
   reply-channel-compared: check_draft.py: `a.get("target") != "top-level" or not a.get("channel")` => `not a.get("channel")`
   half-record-crashes: check_draft.py: `            s = json.loads(q.read_text())
         except (OSError, ValueError):
@@ -1060,6 +1061,19 @@ class TwoSenders(unittest.TestCase):
             self.assertEqual(rc, 0, out)
             self.assertIn("--replies is not read for a scheduled message", out)
             self.assertIn("scheduled: 1 pending", gate(env, None, "--scheduled", now=EVENING)[1])
+
+    def test_a_reply_planned_for_a_schedule_but_sent_live_is_confirmed_by_its_count(self):
+        # Its id is a ts, so the count is read: one that did not move is no send.
+        with Env() as env:
+            a = draft(env, "a.md", f"chan-one reply {T}", "ok\n")
+            self.assertIn("send: schedule", gate_file(a, "--reply", T, gh=fake(), now=EVENING)[1])
+            rc, out = gate_file(a, "--record-sent", "1761044400.000200", "--replies", "3", "3", now=EVENING)
+            self.assertEqual(rc, 1, out)
+            self.assertIn("did not move (3 -> 3)", out)
+            rc, out = gate_file(a, "--record-sent", "1761044400.000200", now=EVENING)
+            self.assertEqual(rc, 1, out)
+            self.assertIn("pass --replies BEFORE AFTER", out)
+            self.assertEqual(gate_file(a, "--record-sent", "1761044400.000200", "--replies", "3", "4", now=EVENING)[0], 0)
 
     def test_a_half_written_record_stops_no_send(self):
         with Env() as env:
