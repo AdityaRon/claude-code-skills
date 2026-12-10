@@ -81,6 +81,13 @@ description: How to write, return or delegate a PR review, answer review comment
   goes in the review as "Rollout:", non-blocking, for the ticket.
 - Edit a review in place to keep APPROVED (`gh api -X PUT .../reviews/<id>`).
   An empty-body review cannot be edited: post the body first.
+- The user's go to post, given in a session other than the one holding the
+  draft: the session given it posts. The holder hands over the draft file's
+  path and the head sha it reviewed; the poster reads the file, checks the
+  head is still that sha and that the user's go names this PR, and posts
+  the file verbatim. A go that does not name it: ask. A denied post or a
+  moved head: say so; the user gives the word where the draft is, and that
+  session posts it. Never retry a denied post or reword it.
 
 ## Delegated review
 

@@ -23,6 +23,9 @@ fold-in: expected | none
 <the message, exactly as it should go out; nothing for react>
 ```
 
+`user-approved:` quotes only words the user typed in your session about this
+message, or about a batch that includes it; anything else is `no`.
+
 `kind: react` acknowledges a request GitHub already answers, such as a review
 request your posted review covers: no message, and `to:` names the request's
 ts as for a reply. The review on GitHub is the answer; Slack carries only what
