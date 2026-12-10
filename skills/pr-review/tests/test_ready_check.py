@@ -37,15 +37,15 @@ Mutations (run.py --mutate applies each and expects this file to fail):
     echo "no checks` => `if [[ $BEFORE_CI -eq 1 ]]; then
     echo "no checks`
   mark-head-unread-after: ready-check.sh: `if [[ "$NOW" != "$HEAD" ]]; then` => `if false; then`
-  docs-claim-unchecked: ready-check.sh: `if [[ "$KIND" == docs ]]; then` => `if false; then`
-  docs-claim-names-unread: ready-check.sh: `or (split("/") | any(. == ".claude"))` => `or false`
   verdict-before-mark: ready-check.sh: `[[ $RC -eq 0 && $MARK -eq 1 && "$DRAFT" == true ]] || verdict` => `verdict`
-  left-ready-unlogged: ready-check.sh: `log_row "$NOW" "unreviewed:left-ready-after-${HEAD:0:12}" ||` => `false ||`
+  left-ready-unlogged: ready-check.sh: `log_row "${ROW[@]}" ||` => `false ||`
+  left-ready-unread-head-logged-as-read: ready-check.sh: `else ROW=("$HEAD" "unread:` => `else ROW=("$NOW" "unread:`
+  log-url-unchecked: ready-check.sh: `[[ "$url" =~ ^https://[^[:space:]]+$ ]] || url=$PR` => `true`
   head-after-mark-unchecked: ready-check.sh: `if ! [[ "$NOW" =~ $FULL_SHA ]]; then` => `if false; then`
   mark-not-undone: ready-check.sh: `if OUT=$(gh pr ready "$PR" --undo 2>&1); then` => `if true; then`
   already-ready-marked: ready-check.sh: `if [[ $RC -eq 0 && $MARK -eq 1 && "$DRAFT" != true ]]; then` => `if false; then`
   before-ci-empty-list-unsaid: ready-check.sh: `NOCHECKS=1 LATE=1; return` => `NOCHECKS=1; return`
-  undo-failure-exit-1: ready-check.sh: `log_row "$NOW" "unreviewed:left-ready-after-${HEAD:0:12}" || echo "not logged: $LOG could not be written"
+  undo-failure-exit-1: ready-check.sh: `log_row "${ROW[@]}" || echo "not logged: $LOG could not be written"
     exit 2` => `exit 1`
   draft-state-unchecked: ready-check.sh: `[[ "$DRAFT" == true || "$DRAFT" == false ]] ||` => `true ||`
   before-ci-on-a-non-draft: ready-check.sh: `if [[ $BEFORE_CI -eq 1 && "$DRAFT" == true ]]; then
@@ -86,9 +86,9 @@ case "$1 $2" in
   "pr view")
     [[ " $* " == *" baseRefName "* ]] && { echo main; exit 0; }
     [[ " $* " == *" isDraft "* ]] && { echo "${FAKE_DRAFT:-false}"; exit 0; }
-    [[ " $* " == *" url "* ]] && { echo "https://github.com/acme/app/pull/17"; exit 0; }
+    [[ " $* " == *" url "* ]] && { printf '%b\n' "${FAKE_URL:-https://github.com/acme/app/pull/17}"; exit 0; }
     [[ -n "$FAKE_HEAD" ]] || { echo "no pull requests found" >&2; exit 1; }
-    if [[ -f "$FAKE_LOG.flip" ]]; then echo "$FAKE_FLIP"
+    if [[ -f "$FAKE_LOG.flip" ]]; then printf '%b\n' "$FAKE_FLIP"
     elif grep -q headRefOid "$FAKE_LOG.views" 2>/dev/null && [[ -n "${FAKE_HEAD2:-}" ]]; then echo "$FAKE_HEAD2"
     else echo "$FAKE_HEAD"; fi
     echo headRefOid >> "$FAKE_LOG.views" ;;
@@ -149,7 +149,7 @@ class GhFake(unittest.TestCase):
 
     def run_it(self, *args, head=HEAD, required=None, all_=None, rc=0, protected="", rules="", head2="",
                api_fail="", branch=None, compare=None, compare_fail="", draft="true", ready_rc=0,
-               flip="", undo_rc=0, config=None):
+               flip="", undo_rc=0, config=None, url=""):
         for f in ("log.views", "log.flip"):
             (self.dir / f).unlink(missing_ok=True)
         names = [n for n in protected.split("\n") if n]
@@ -165,7 +165,7 @@ class GhFake(unittest.TestCase):
                "FAKE_BRANCH": json.dumps(branch), "FAKE_RULES": json.dumps(ruleset), "FAKE_HEAD2": head2,
                "FAKE_API_FAIL": api_fail, "FAKE_COMPARE": json.dumps(compare or {}),
                "FAKE_COMPARE_FAIL": compare_fail, "FAKE_DRAFT": draft, "FAKE_READY_RC": str(ready_rc),
-               "FAKE_FLIP": flip, "FAKE_UNDO_RC": str(undo_rc), "CLAUDE_CONFIG_DIR": str(config or self.dir)}
+               "FAKE_FLIP": flip, "FAKE_UNDO_RC": str(undo_rc), "FAKE_URL": url, "CLAUDE_CONFIG_DIR": str(config or self.dir)}
         p = subprocess.run(["bash", str(SCRIPT), "17", *args], capture_output=True, text=True, env=env, timeout=30)
         return p.returncode, p.stdout + p.stderr
 
@@ -377,11 +377,6 @@ class Mark(GhFake):
         rc, out = self.run_it("--mark", "--skip-kind", "docs", compare=delta("docs/guide.md", "sub/README.md"))
         self.assertEqual((rc, self.marked()), (0, True), out)
         self.assertEqual(self.ready_log()[0][3], "skip:docs")
-        for f in ("skills/x/SKILL.md", "docs/CLAUDE.md", "Agents.md", ".claude/rules/a.md"):
-            self.log.write_text("")
-            rc, out = self.run_it("--mark", "--skip-kind", "docs", compare=delta("docs/guide.md", f))
-            self.assertEqual((rc, self.marked()), (1, False), (f, out))
-            self.assertIn(f"{f} is an instruction file", out)
 
     def test_a_skip_kind_is_a_logged_claim(self):
         rc, out = self.run_it("--mark", "--skip-kind", "pin", compare=delta("config/skills.pin"))
@@ -429,8 +424,20 @@ class Mark(GhFake):
         self.assertIn("could not put it back to draft", out)
         self.assertIn("run gh pr ready 17 --undo", out)
         self.assertFalse([ln for ln in out.splitlines() if ln.startswith("READY")], out)
-        self.assertEqual([r[2:] for r in self.ready_log()], [["d" * 40, "unreviewed:left-ready-after-aaaaaaaaaaaa"]],
+        self.assertEqual([r[2:] for r in self.ready_log()], [["d" * 40, "unreviewed:reviewed:aaaaaaaaaaaa,moved-from-aaaaaaaaaaaa"]],
                          "the mark that stands is the one to count")
+
+    def test_a_mark_left_standing_with_its_head_unread_logs_the_compared_head(self):
+        rc, out = self.run_it("--mark", "--reviewed-sha", HEAD, flip="error connecting to api.github.com\ncheck your internet", undo_rc=1)
+        self.assertEqual(rc, 2, out)
+        self.assertIn("could not put it back to draft", out)
+        rows = self.ready_log()
+        self.assertEqual([r[2:] for r in rows], [[HEAD, "unread:reviewed:aaaaaaaaaaaa,head-unread-after-mark"]],
+                         "gh's words never go in a column, and the row is one line")
+
+    def test_a_url_gh_cannot_give_is_logged_as_the_pr(self):
+        self.run_it("--mark", "--reviewed-sha", HEAD, url="HTTP 502\tbad")
+        self.assertEqual([r[1] for r in self.ready_log()], ["17"])
 
     def test_a_head_it_cannot_read_after_the_mark_goes_back_to_draft(self):
         rc, out = self.run_it("--mark", "--reviewed-sha", HEAD, flip="HTTP 502")

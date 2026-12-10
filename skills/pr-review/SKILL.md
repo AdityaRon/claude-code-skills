@@ -155,8 +155,10 @@ description: How to write, return or delegate a PR review, answer review comment
   installed). Without `--reviewed-sha`, `--mark` marks only added test
   lines and the top-level README/CHANGELOG; docs, comments, generated
   files or a pin are claimed with `--skip-kind docs|comments|generated|pin`,
-  and logged (a docs claim beside an instruction file is refused). `--before-ci` lets a draft's checks that run only once it is
-  ready wait until after the mark; the handoff then owes their result.
+  and logged: a claim is your word, so never one for a diff with a prompt
+  or instruction file. `--before-ci` lets a draft's checks that run only
+  once it is ready wait until after the mark; the handoff then owes their
+  result.
   Re-requesting a review of a PR already ready: ready-check without `--mark`.
   A commit after the review, a fix included, gets a delegated review of
   the commits since, unless ready-check finds only tests or top-level

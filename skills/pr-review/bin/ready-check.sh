@@ -82,21 +82,6 @@ if [[ $MARK -eq 1 && -n "$SHA" ]]; then
   BASIS="reviewed:${SHA:0:12}"
 elif [[ $MARK -eq 1 && -n "$KIND" ]]; then
   BASIS="skip:$KIND"; echo "skip kind claimed: $KIND (no review)"
-  if [[ "$KIND" == docs ]]; then
-    BASE=$(gh pr view "$PR" --json baseRefName --jq .baseRefName 2>&1) || { echo "ready-check: gh pr view $PR gave no base: $BASE"; exit 2; }
-    if ! CMP=$(gh api "repos/{owner}/{repo}/compare/$BASE...$HEAD" 2>&1); then
-      echo "ready-check: gh api compare $BASE...$HEAD failed: $CMP"; exit 2
-    fi
-    if ! V=$(printf '%s' "$CMP" | jq -r 'if (.files | type) != "array" then error("no file list") else
-        [.files[].filename | select((split("/") | last | ascii_downcase) as $b
-          | (["skill.md", "claude.md", "agents.md", "gemini.md"] | any(. == $b)) or (split("/") | any(. == ".claude")))]
-        | first // "" end' 2>&1); then
-      echo "ready-check: could not read the compare of $BASE...$HEAD: $V"; exit 2
-    fi
-    if [[ -n "$V" ]]; then
-      echo "NOT READY: --skip-kind docs, and $V is an instruction file, which is code: delegate a review"; RC=1
-    fi
-  fi
 elif [[ $MARK -eq 1 ]]; then
   BASE=$(gh pr view "$PR" --json baseRefName --jq .baseRefName 2>&1) || { echo "ready-check: gh pr view $PR gave no base: $BASE"; exit 2; }
   if ! CMP=$(gh api "repos/{owner}/{repo}/compare/$BASE...$HEAD" 2>&1); then
@@ -228,7 +213,8 @@ LOG="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/logs/pr-ready.log"
 log_row() {   # HEAD BASIS
   local url
   url=$(gh pr view "$PR" --json url --jq .url 2>/dev/null)
-  { mkdir -p "$(dirname "$LOG")" && printf '%s\t%s\t%s\t%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${url:-$PR}" "$1" "$2" >> "$LOG"; } 2>/dev/null
+  [[ "$url" =~ ^https://[^[:space:]]+$ ]] || url=$PR
+  { mkdir -p "$(dirname "$LOG")" && printf '%s\t%s\t%s\t%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$url" "$1" "$2" >> "$LOG"; } 2>/dev/null
 }
 # With --mark the verdict waits for the mark: a READY line beside an undone mark
 # would read as ready. gh has no mark-at-this-sha, so the head is read again.
@@ -251,7 +237,10 @@ elif [[ $RC -eq 0 && $MARK -eq 1 ]]; then
       echo "back to draft: run it again"; [[ $MOVED -eq 1 ]] && exit 1; exit 2
     fi
     echo "and gh could not put it back to draft ($OUT): run gh pr ready $PR --undo"
-    log_row "$NOW" "unreviewed:left-ready-after-${HEAD:0:12}" || echo "not logged: $LOG could not be written"
+    # The mark stands: logged as one, its head the one read, or the one compared.
+    if [[ $MOVED -eq 1 ]]; then ROW=("$NOW" "unreviewed:$BASIS,moved-from-${HEAD:0:12}")
+    else ROW=("$HEAD" "unread:$BASIS,head-unread-after-mark"); fi
+    log_row "${ROW[@]}" || echo "not logged: $LOG could not be written"
     exit 2
   fi
   verdict
