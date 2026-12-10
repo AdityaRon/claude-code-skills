@@ -453,6 +453,66 @@ class FlatLayoutTest(unittest.TestCase):
         for line in reads:
             self.assertFalse(any(re.search(v, line) for v in skill_lint.SHELL_WRITE_VERBS), line)
 
+    def test_gh_write_subcommands_where_a_command_starts(self):
+        writes = ["gh pr ready 12", "  gh pr merge 12 --squash", "gh -R o/r pr comment 3 --body x",
+                  "gh pr -R o/r close 3", "gh pr --repo=o/r reopen 3", "x && gh issue create -t t -b b",
+                  'if ! OUT=$(gh pr ready "$PR" 2>&1); then', "if gh pr ready 1 --undo; then :; fi",
+                  "out=`gh release upload v1 a.tgz`", "GH_REPO=o/r gh workflow run ci.yml", "time gh run rerun 9",
+                  "command gh label create bug", "ls | gh gist create -", "then gh secret set X", "! gh repo fork o/r"]
+        reads = ["gh pr view 12 --json url", "gh pr checks 12", "gh pr list --draft", "gh pr diff 3",
+                 "gh issue view 4", "gh release view v1", "gh run view 9", "gh repo view o/r", "gh repo clone o/r",
+                 'echo "run gh pr ready 12 --undo"', 'echo "and gh could not mark it: run gh pr ready $PR"',
+                 "printf 'gh pr merge %s\\n' 12", "gh pr view 12 --json state -q .state  # then gh pr merge",
+                 "gh pr readyx 12", "gh pr ready-check 12", "ghx pr ready 12", "gh pr view ready",
+                 "# gh pr merge 12, once CI is green"]
+        writes += ["echo ${#a[@]}; gh pr merge 1", 'echo "#1" && gh pr close 1']
+        for line in writes:
+            self.assertTrue(any(re.search(v, line) for v in skill_lint.SHELL_WRITE_VERBS), line)
+        for line in reads:
+            self.assertFalse(any(re.search(v, line) for v in skill_lint.SHELL_WRITE_VERBS), line)
+
+    def test_gh_write_subcommands_as_a_python_argument_list(self):
+        writes = ['gh.run(["pr", "merge", str(n), "--squash"])', "run(['gh', 'issue', 'comment', n])",
+                  'subprocess.run(["gh", "release", "create", tag])']
+        reads = ['gh.json(["pr", "view", str(n), "--json", "state"])', 'run(["gh", "run", "view", rid])',
+                 '"""gh pr review is how a review is posted"""', 'labels = ["pr", "ready for review"]']
+        for line in writes:
+            self.assertTrue(any(re.search(v, line) for v in skill_lint.DEFAULT_WRITE_VERBS), line)
+        for line in reads:
+            self.assertFalse(any(re.search(v, line) for v in skill_lint.DEFAULT_WRITE_VERBS), line)
+
+    def test_a_gh_write_waits_for_the_flag_forge_toml_names(self):
+        with Workdir("flat-sh", "flat-sh") as root:
+            (root / "tool.sh").write_text("#!/usr/bin/env bash\n# tool.sh N [--mark]\n"
+                                          '[[ "${2:-}" == --mark ]] && gh pr ready "$1"\necho "$1"\n')
+            (root / "test_tool.py").write_text("def test_without_mark_nothing_changes():\n    pass\n")
+            res = skill_lint.lint(root)["C1"]
+            self.assertEqual(res.status, "FAIL", res.detail)
+            self.assertIn("tool.sh writes (gh pr ready) with no --apply", res.detail)
+            self.assertIn("test_..._without_apply_...", res.detail)
+            (root / "forge.toml").write_text('apply_flag = "--mark"\n')
+            res = skill_lint.lint(root)["C1"]
+            self.assertEqual(res.status, "PASS", res.detail)
+            self.assertIn("--mark is named in tool.sh", res.detail)
+            (root / "test_tool.py").write_text("def test_without_markers_nothing_changes():\n    pass\n")
+            self.assertIn("test_..._without_mark_...", skill_lint.lint(root)["C1"].detail)
+            (root / "test_tool.py").write_text("def test_without_mark_nothing_changes():\n    pass\n")
+            (root / "tool.sh").write_text("#!/usr/bin/env bash\n# --mark\ngh pr ready \"$1\"\n")
+            res = skill_lint.lint(root)["C1"]
+            self.assertEqual(res.status, "FAIL", "a flag named only in a comment gates nothing")
+            for bad in ('apply_flag = "mark"', 'apply_flag = "--mark|--apply"', "apply_flag = 1", 'apply_flag = "-m"'):
+                (root / "forge.toml").write_text(bad + "\n")
+                res = skill_lint.lint(root)["C1"]
+                self.assertEqual(res.status, "FAIL", bad)
+                self.assertIn("apply_flag must be one long flag", res.detail)
+
+    def test_a_script_that_only_names_a_gh_write_in_a_message_reads_as_no_writer(self):
+        with Workdir("flat-sh", "flat-sh") as root:
+            (root / "tool.sh").write_text('#!/usr/bin/env bash\ngh pr view "$1" --json url\n'
+                                          'echo "not ready: run gh pr ready $1 by hand"\n')
+            res = skill_lint.lint(root)["C1"]
+        self.assertEqual(res.status, "N/A", res.detail)
+
     def test_a_shell_script_tested_by_a_dot_test_sh_passes_c9(self):
         with Workdir("flat-sh", "flat-sh") as root:
             (root / "test_tool.py").unlink()

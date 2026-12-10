@@ -25,6 +25,8 @@ forge.toml keys it reads (a hand-written skill needs none of them):
   guards       guard ids, each needing a test named test_guard_<id>...
   write_verbs  regexes that mark a write; default DEFAULT_WRITE_VERBS for
                Python, SHELL_WRITE_VERBS for shell
+  apply_flag   the one long flag a write waits for (C1); default --apply.
+               A dry-run test may then be named test_..._without_<flag>_...
   sql          true or false; default: look for a SQL client in the scripts
   audit_table  the table a write's audit row goes to
   uses         the ~/.claude/ scripts SKILL.md runs that are not the skill's own;
@@ -68,8 +70,25 @@ DEFAULT_BUDGET = 150
 ENGINE_CHECKS = ("C1", "C2", "C4", "C5", "C6", "C7", "C9")
 NOT_READ = {"fixtures", "templates", "node_modules", ".git", "__pycache__", ".venv", "venv"}
 
+# gh's subcommands that change something on GitHub, by command group (gh 2.79's
+# own reference). A verb off this list, an alias, or a gh held in a variable is
+# not read; gh api is read below by its method and fields.
+GH_WRITES = {
+    "pr": "ready|merge|create|comment|review|edit|close|reopen|lock|unlock",
+    "issue": "create|comment|edit|close|reopen|delete|transfer|lock|unlock|pin|unpin",
+    "release": "create|edit|delete|delete-asset|upload",
+    "repo": "create|delete|edit|rename|archive|unarchive|fork|sync",
+    "workflow": "run|enable|disable",
+    "run": "rerun|cancel|delete",
+    "label": "create|edit|delete|clone",
+    "secret": "set|delete|remove",
+    "variable": "set|delete",
+    "gist": "create|edit|delete|rename",
+}
 DEFAULT_WRITE_VERBS = [
     r"""["'](?:POST|PUT|PATCH|DELETE)["']""",
+    # gh's arguments as a list: ["pr", "merge", ...], as subprocess or a wrapper takes them.
+    "|".join(rf"""["']{g}["']\s*,\s*["'](?:{v})["']""" for g, v in GH_WRITES.items()),
     r"""\b(?:kubectl|helm|kube\w*)\b[^\n]*["'](?:apply|create|delete|patch|replace|scale|annotate|label|cordon|drain|rollout|install|upgrade|uninstall)["']""",
     r"""(?i)["']\s*(?:insert\s+into|update\s+[\w."]+\s+set|delete\s+from|truncate|drop\s+(?:table|schema)|alter\s+table)\b""",
     r"""["']\s*mutation\b""",   # a GraphQL write
@@ -94,6 +113,16 @@ SHELL_WRITE_VERBS = [
     r"""\bgh\s+api\b(?![^\n|;&]*(?:-X\s*|--method[ =])GET\b)[^\n|;&]*?\s(?:-f|-F|--field|--raw-field|--input)(?=[\s=]|$)""",
     r"""(?i)\b(?:insert\s+into|update\s+[\w."]+\s+set|delete\s+from|truncate\s+table|drop\s+(?:table|schema)|alter\s+table)\b""",
 ]
+# gh only where a command starts, before any # that opens a comment (one at a
+# line's start or after a blank): a line's start, or after ; & | ( ` $( ! or
+# then/do/else/if/while/until, past VAR=x words and command/exec/time/nohup.
+# So a message that names one (echo "run gh pr ready 12") is not a write; a ;
+# inside a quoted message before one is (a recorded limit, as is xargs gh).
+_GH_REPO = r"(?:\s+(?:-R\s*|--repo[ =])\S+)*"
+_CMD_START = (r"(?:^|[;&|(`!]|\b(?:then|do|else|if|while|until)\b)[ \t]*(?:\w+=\S*[ \t]+)*"
+              r"(?:(?:command|exec|time|nohup)[ \t]+)*")
+SHELL_WRITE_VERBS.append(r"(?m)^(?:[^#\n]|(?<=\S)#)*?" + _CMD_START + r"(?P<gh>gh" + _GH_REPO + r"\s+(?:"
+                         + "|".join(rf"{g}{_GH_REPO}\s+(?:{v})" for g, v in GH_WRITES.items()) + r")(?![\w-]))")
 SH_MASKED = re.compile(r"\bmask\.py\b[^\n]*--filter")
 SH_SELF_TEST = re.compile(r"--self-test\b")
 SCRIPT_REF = re.compile(r"(?<![\w.$-])((?:[\w.~${}<>-]*/)*[\w.-]+\.(?:py|sh))\b")
@@ -380,13 +409,16 @@ def raw_output(node: ast.Call) -> bool:
 
 # ---- the checks ---------------------------------------------------------------
 
-def has_apply(name: str, src: str) -> bool:
+def has_apply(name: str, src: str, flag: str = "--apply") -> bool:
     if is_shell(name):
-        return "--apply" in shell_code(src, name)
-    return '"--apply"' in src or "'--apply'" in src
+        return re.search(re.escape(flag) + r"(?![\w-])", shell_code(src, name)) is not None
+    return f'"{flag}"' in src or f"'{flag}'" in src
 
 
 def check_readonly(sk: Skill, opts) -> Result:
+    flag = sk.manifest.get("apply_flag", "--apply")
+    if not (isinstance(flag, str) and re.fullmatch(r"--[a-z][a-z0-9]*(?:-[a-z0-9]+)*", flag)):
+        return Result("FAIL", f"forge.toml's apply_flag must be one long flag, such as --apply: {flag!r}")
     custom = sk.manifest.get("write_verbs")
     writers = {}
     for name, src in sk.own_scripts().items():
@@ -395,15 +427,16 @@ def check_readonly(sk: Skill, opts) -> Result:
         for v in verbs:
             m = re.search(v, text)
             if m:
-                writers[name] = m.group(0).strip()[:60]
+                writers[name] = (m.groupdict().get("gh") or m.group(0)).strip()[:60]
                 break
     if not writers:
         return Result("N/A", "no write verb in the scripts")
-    bad = [f"{n} writes ({w}) with no --apply" for n, w in writers.items() if not has_apply(n, sk.scripts[n])]
-    if not has_test(sk, r"dry_run|without_apply|default_is_dry"):
-        bad.append("no test of the default (dry-run) path: name one test_..._dry_run_...")
+    bad = [f"{n} writes ({w}) with no {flag}" for n, w in writers.items() if not has_apply(n, sk.scripts[n], flag)]
+    without = "without_" + flag[2:].replace("-", "_")
+    if not has_test(sk, rf"dry_run|without_apply|default_is_dry|{without}(?![a-z0-9])"):
+        bad.append(f"no test of the default (dry-run) path: name one test_..._dry_run_... or test_..._{without}_...")
     return Result("FAIL", "; ".join(bad)) if bad else Result(
-        "PASS", f"an --apply flag is named in {', '.join(writers)}, and a dry-run test exists (whether each write sits "
+        "PASS", f"{flag} is named in {', '.join(writers)}, and a dry-run test exists (whether each write sits "
                 "behind the flag is not traced; the dry-run test is what shows it)")
 
 
