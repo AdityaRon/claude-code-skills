@@ -39,7 +39,10 @@ Mutations (run.py --mutate applies each and expects this file to fail):
   mark-head-unread-after: ready-check.sh: `if [[ "$NOW" != "$HEAD" ]]; then` => `if false; then`
   verdict-before-mark: ready-check.sh: `[[ $RC -eq 0 && $MARK -eq 1 && "$DRAFT" == true ]] || verdict` => `verdict`
   left-ready-unlogged: ready-check.sh: `log_row "${ROW[@]}" ||` => `false ||`
-  left-ready-before-ci-dropped: ready-check.sh: `CI=",before-ci"; echo` => `CI=""; echo`
+  left-ready-before-ci-dropped: ready-check.sh: `LATE_TAG=",before-ci"; echo` => `LATE_TAG=""; echo`
+  left-ready-moved-ci-unread-dropped: ready-check.sh: `$LATE_TAG,ci-unread,moved-from-` => `$LATE_TAG,moved-from-`
+  left-ready-moved-ci-unsaid: ready-check.sh: `      echo "(CI was not read at $NOW: the handoff owes its result there)"` => `      true`
+  left-ready-runner-ci-overwritten: ready-check.sh: `    LATE_TAG=""; [[ $LATE -eq 1 ]]` => `    CI="" LATE_TAG=""; [[ $LATE -eq 1 ]]`
   left-ready-moved-from-the-review: ready-check.sh: `moved-from-${HEAD:0:12}` => `moved-from-${SHA:0:12}`
   left-ready-unread-head-logged-as-read: ready-check.sh: `else ROW=("$HEAD" "unread:` => `else ROW=("$NOW" "unread:`
   log-url-unchecked: ready-check.sh: `[[ "$url" =~ ^https://[^[:space:]]+$ ]] || url=$PR` => `true`
@@ -73,6 +76,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SCRIPT = Path(__file__).resolve().parent.parent / "bin" / "ready-check.sh"
 HEAD = "a" * 40
@@ -457,14 +461,12 @@ class Mark(GhFake):
                          "gh's words never go in a column, and the row is one line")
 
     def test_a_ci_variable_from_the_runner_reaches_gh_unchanged(self):
-        os.environ["CI"] = "true"
-        try:
+        with mock.patch.dict(os.environ, {"CI": "true"}):
             rc, out = self.run_it("--mark", "--reviewed-sha", HEAD, flip="d" * 40, undo_rc=1)
-        finally:
-            del os.environ["CI"]
         self.assertEqual(rc, 2, out)
         self.assertEqual(Path(f"{self.log}.ci").read_text().split(), ["true"])
-        self.assertNotIn("before-ci", self.ready_log()[0][3])
+        self.assertEqual([r[2:] for r in self.ready_log()],
+                         [["d" * 40, "unreviewed:reviewed:aaaaaaaaaaaa,ci-unread,moved-from-aaaaaaaaaaaa"]])
 
     def test_a_url_gh_cannot_give_is_logged_as_the_pr(self):
         self.run_it("--mark", "--reviewed-sha", HEAD, url="HTTP 502\tbad")
