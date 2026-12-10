@@ -89,6 +89,8 @@ Mutations (run.py --mutate applies each and expects this file to fail):
   merges-path-kept: check_draft.py: `merges=[os.path.basename(m) for m in args.merges])` => `merges=list(args.merges))`
   scheduled-count-checked: check_draft.py: `if args.replies and scheduled:` => `if False:`
   live-send-read-as-scheduled: check_draft.py: `scheduled = stamp["send"] == "schedule" and not hub.slack_ts(args.record_sent)` => `scheduled = stamp["send"] == "schedule"`
+  scheduled-without-a-schedule-pass: check_draft.py: `scheduled = stamp["send"] == "schedule" and not hub.slack_ts(args.record_sent)` => `scheduled = not hub.slack_ts(args.record_sent)`
+  permalink-read-as-scheduled: check_draft.py: `and not hub.slack_ts(args.record_sent)` => `and not TS.fullmatch(args.record_sent)`
   reply-channel-compared: check_draft.py: `a.get("target") != "top-level" or not a.get("channel")` => `not a.get("channel")`
   half-record-crashes: check_draft.py: `            s = json.loads(q.read_text())
         except (OSError, ValueError):
@@ -1074,6 +1076,22 @@ class TwoSenders(unittest.TestCase):
             self.assertEqual(rc, 1, out)
             self.assertIn("pass --replies BEFORE AFTER", out)
             self.assertEqual(gate_file(a, "--record-sent", "1761044400.000200", "--replies", "3", "4", now=EVENING)[0], 0)
+
+    def test_scheduled_needs_a_schedule_pass_and_a_permalink_is_a_live_send(self):
+        with Env() as env:
+            # A live pass: its count is read whatever the id looks like.
+            a = draft(env, "a.md", f"chan-one reply {T}", "ok\n")
+            self.assertIn("send: live", gate_file(a, "--reply", T, gh=fake())[1])
+            rc, out = gate_file(a, "--record-sent", "msg-7", "--replies", "3", "3")
+            self.assertEqual(rc, 1, out)
+            self.assertIn("did not move (3 -> 3)", out)
+            # A pass that planned a schedule, sent live: a permalink names the ts.
+            b = draft(env, "b.md", f"chan-one reply {T2}", "ok\n")
+            gate_file(b, "--reply", T2, gh=fake(), now=EVENING)
+            link = "https://acme.slack.com/archives/C0CHANONE1/p1761044400000200"
+            rc, out = gate_file(b, "--record-sent", link, "--replies", "3", "3", now=EVENING)
+            self.assertEqual(rc, 1, out)
+            self.assertIn("did not move (3 -> 3)", out)
 
     def test_a_half_written_record_stops_no_send(self):
         with Env() as env:
