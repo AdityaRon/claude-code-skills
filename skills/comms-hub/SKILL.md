@@ -471,8 +471,9 @@ whole context.
      to `sent/` and says so (a held reply once stayed under Held after it
      went out): the same message, or one for its thread or a message it
      answers that is the sender's own (its `from:` is `--peer`, or both are
-     unnamed) or that `--merges` named. It names each other one it kept,
-     still to send. Delete one returned to the peer. A peer's "send as is" for a draft held on
+     unnamed, as this session's own drafts are) or that `--merges` named.
+     It names each other one it kept, and whose, still to send. Delete one
+     returned to the peer. A peer's "send as is" for a draft held on
      `fold-in: expected` releases it: verify, gate and send it as any draft.
    - While step 1's header prints `scheduled-pending:` above 0, every tick:
      `PY B/check_draft.py --scheduled`, then gate each pending message's copy

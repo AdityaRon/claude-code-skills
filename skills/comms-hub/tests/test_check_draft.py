@@ -103,6 +103,8 @@ Mutations (run.py --mutate applies each and expects this file to fail):
   merges-unrecorded: check_draft.py: `merges=[os.path.basename(m) for m in args.merges])` => `merges=[])`
   held-peer-flag-ignored: check_draft.py: `covered(cfg, stamp, data, (args.peer or hub._draft(args.file).get("from", "")).strip(), kept)` => `covered(cfg, stamp, data, hub._draft(args.file).get("from", "").strip(), kept)`
   held-kept-unsaid: check_draft.py: `    for h in kept:` => `    for h in []:`
+  kept-owner-unnamed: check_draft.py: `(f"a draft from {who}" if who else` => `("a draft" if who else`
+  kept-unnamed-as-peer: check_draft.py: `if who else "a draft with no `from:` (the comms session's own)")` => `if who else "a draft from ")`
   resent-bytes-fresh: check_draft.py: `if s.get("sha256") == stamp["sha256"]:` => `if False:`
   clash-unchecked: check_draft.py: `    why = clash(cfg, stamp, p, args.max_age)` => `    why = ""`
   channel-unrecorded: check_draft.py: `stamp.update(channel=(head.get("to", "").split() or [""])[0],` => `stamp.update(channel="",`
@@ -1029,8 +1031,9 @@ class TwoSenders(unittest.TestCase):
             rc, out = gate_file(a, "--record-sent", "1761044400.000200", "--replies", "3", "4")
             self.assertEqual(rc, 0, out)
             self.assertIn(f"released held/app-{T}.md", out)
-            self.assertIn(f"kept held/old-{T}.md", out, "one with no from: is comms' own: a peer's send never carried it")
-            self.assertIn(f"kept held/ops-{T}.md: another session's draft for this thread", out)
+            self.assertIn(f"kept held/old-{T}.md: a draft with no `from:` (the comms session's own) for this thread", out,
+                          "one with no from: is comms' own: a peer's send never carried it")
+            self.assertIn(f"kept held/ops-{T}.md: a draft from ops for this thread", out)
             b = draft(env, "b.md", f"chan-one reply {T}", "both halves\n", sender="comms")
             gate_file(b, "--reply", T, "--merges", f"old-{T}.md", str(env.state / "held" / f"ops-{T}.md"), gh=fake(), now=LATER)
             rc, out = gate_file(b, "--record-sent", "1761044500.000300", "--replies", "4", "5", now=LATER)
@@ -1093,7 +1096,7 @@ class TwoSenders(unittest.TestCase):
             self.assertEqual(rc, 1, out)
             self.assertIn("did not move (3 -> 3)", out)
 
-    def test_a_half_written_record_stops_no_send(self):
+    def test_assert_fresh_passes_over_a_record_it_cannot_parse(self):
         with Env() as env:
             a = draft(env, "a.md", f"chan-one reply {T}", "ok\n")
             gate_file(a, "--reply", T, gh=fake())

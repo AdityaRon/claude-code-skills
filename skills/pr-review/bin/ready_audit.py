@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """ready_audit.py [--since YYYY-MM-DD] [--list]
 
-Counts the PRs this gh account authored that went ready for review since this
-machine's first ready-check.sh --mark row, against those rows. A ready event
+Counts the PRs this gh account authored and itself marked ready for review since
+this machine's first ready-check.sh --mark row, against those rows. A ready event
 with no row here was marked some other way, or on another machine under the
 same account, so that count is an upper bound, never a count of skips. Reads
 only; prints counts, and with --list the PRs behind each.
