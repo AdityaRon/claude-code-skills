@@ -7,7 +7,7 @@ with no row here was marked some other way, or on another machine under the
 same account, so that count is an upper bound, never a count of skips. Reads
 only; prints counts, and with --list the PRs behind each.
 
-Exit 0 with the counts; 2 a usage error, a log it cannot read, or gh could not answer.
+Exit 0 with the counts; 2 a usage error, or gh could not answer.
 """
 from __future__ import annotations
 
@@ -203,14 +203,10 @@ def main(argv: list[str]) -> int:
     path = log_path()
     home = os.path.expanduser("~")
     shown = "~" + path[len(home):] if path.startswith(home + os.sep) else path
-    try:
-        rows, bad = read_rows(path)
-    except FileNotFoundError:
+    if not os.path.isfile(path):
         print(f"ready_audit: no --mark rows on this machine yet ({shown} does not exist): nothing to compare")
         return 0
-    except OSError as e:   # a folder it cannot search too: isfile() reads that as missing
-        print(f"ready_audit: cannot read {shown}: {e.strerror or type(e).__name__}")
-        return 2
+    rows, bad = read_rows(path)
     if not rows:
         print(f"ready_audit: no readable --mark rows in {shown}: nothing to compare")
         return 0

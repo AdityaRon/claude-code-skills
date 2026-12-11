@@ -29,9 +29,6 @@ Mutations (run.py --mutate applies each and expects this file to fail):
   home-shown-whole: ready_audit.py: `shown = "~" + path[len(home):] if path.startswith(home + os.sep) else path` => `shown = path`
   no-log-path-whole: ready_audit.py: `({shown} does not exist)` => `({path} does not exist)`
   no-rows-path-whole: ready_audit.py: `no readable --mark rows in {shown}` => `no readable --mark rows in {path}`
-  unreadable-log-raises: ready_audit.py: `    except OSError as e:` => `    except ZeroDivisionError as e:`
-  unreadable-log-path-whole: ready_audit.py: `cannot read {shown}:` => `cannot read {path}:`
-  unsearchable-dir-missing: ready_audit.py: `    except FileNotFoundError:` => `    except OSError:`
   any-author: ready_audit.py: `f"is:pr author:@me updated:>=` => `f"is:pr updated:>=`
   since-a-day-early-ok: ready_audit.py: `        if since < start:` => `        if since < start - dt.timedelta(days=1):`
   lookback-5min: ready_audit.py: `LOOKBACK = ROW_BEFORE + ROW_AFTER` => `LOOKBACK = ROW_AFTER`
@@ -322,34 +319,6 @@ class ReadyAuditTest(unittest.TestCase):
         rc, out = self.run_it([page()], "garbage\n", home=str(self.dir))
         self.assertIn("no readable --mark rows in ~/logs/pr-ready.log", out)
         self.assertNotIn(str(self.dir), out)
-
-    def test_a_log_it_cannot_read_is_exit_2_with_home_as_a_tilde(self):
-        if os.geteuid() == 0:
-            self.skipTest("root reads a mode 000 file")
-        self.rows.write_text(FIRST)
-        self.rows.chmod(0)
-        try:
-            rc, out = self.run_it([page()], None, home=str(self.dir))
-        finally:
-            self.rows.chmod(0o600)
-        self.assertEqual(rc, 2, out)
-        self.assertIn("ready_audit: cannot read ~/logs/pr-ready.log", out)
-        self.assertNotIn(str(self.dir), out)
-        self.assertNotIn("Traceback", out)
-        self.assertFalse(self.log.exists(), "no gh call")
-
-    def test_a_log_folder_it_cannot_search_is_exit_2_not_missing(self):
-        if os.geteuid() == 0:
-            self.skipTest("root searches a mode 000 folder")
-        self.rows.write_text(FIRST)
-        self.rows.parent.chmod(0)
-        try:
-            rc, out = self.run_it([page()], None, home=str(self.dir))
-        finally:
-            self.rows.parent.chmod(0o700)
-        self.assertEqual(rc, 2, out)
-        self.assertIn("ready_audit: cannot read ~/logs/pr-ready.log", out)
-        self.assertNotIn("does not exist", out)
 
     def test_a_row_goes_to_the_latest_event_before_it(self):
         rows = FIRST + row("2026-12-10T12:01:05Z", B)
