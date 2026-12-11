@@ -89,6 +89,8 @@ state dir as `held/<your session>-<thread ts, or the channel id>.md`, adding
 which prints its row id) and tell the user. Only a new go typed in this
 session sends it, once; the comms session never does. Once it is sent, close
 that row: `PY B/hub.py log --kind answered --corrects <its id> "sent on the user's go"`.
+If the user says no, delete the held file and close the row the same way,
+with "dropped: the user said no".
 No Slack send or schedule tool loads in this session: send nothing, and tell
 the user they can give the go in the comms session instead. A draft already with the comms session: send it
 `drop it` before you gate your own. `fold-in: expected`: hold it here until

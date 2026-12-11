@@ -619,8 +619,9 @@ def record_sent(args, cfg) -> int:
                       detail=f"id={args.record_sent} file={h.name}")
         print(f"released held/{h.name}: it went out with this message (kept as sent/{day}/held-{h.name})")
     for h in kept:
-        print(f"kept held/{h.name}: another session's draft for this thread, which this message did not merge "
-              "(--merges at the gate names one it did)")
+        who = hub._draft(str(h)).get("from", "").strip()
+        print(f"kept held/{h.name}: " + (f"a draft from {who}" if who else "an unnamed draft (the comms session's own)")
+              + " for this thread, which this message did not merge (--merges at the gate names one it did)")
     return 0
 
 
@@ -644,7 +645,7 @@ def note_owner(args, cfg, stamp: dict, channel: str) -> None:
         # a permalink once printed that a live send was a scheduled one.
         thread = "" if scheduled else (hub.slack_ts(args.record_sent) or [""])[0]
     if not peer:
-        print("owner: none (no --peer, no `from:` in the header): a reply in this thread routes by repo, ticket "
+        print("owner: none (no --peer, and no name in the header's `from:`): a reply in this thread routes by repo, ticket "
               "or channel, or is asked about")
     elif channel and thread:
         hub.own_thread(cfg, channel, thread, peer)
