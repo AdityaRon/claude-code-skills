@@ -27,6 +27,8 @@ Mutations (run.py --mutate applies each and expects this file to fail):
   urls-by-default: ready_audit.py: `if (u and listing) else why` => `if u else why`
   near-claimed-rows: ready_audit.py: `near = [r for i, r in enumerate(rows) if i not in owner and` => `near = [r for i, r in enumerate(rows) if`
   home-shown-whole: ready_audit.py: `shown = "~" + path[len(home):] if path.startswith(home + os.sep) else path` => `shown = path`
+  no-log-path-whole: ready_audit.py: `({shown} does not exist)` => `({path} does not exist)`
+  no-rows-path-whole: ready_audit.py: `no readable --mark rows in {shown}` => `no readable --mark rows in {path}`
   any-author: ready_audit.py: `f"is:pr author:@me updated:>=` => `f"is:pr updated:>=`
   since-a-day-early-ok: ready_audit.py: `        if since < start:` => `        if since < start - dt.timedelta(days=1):`
   lookback-5min: ready_audit.py: `LOOKBACK = ROW_BEFORE + ROW_AFTER` => `LOOKBACK = ROW_AFTER`
@@ -309,6 +311,14 @@ class ReadyAuditTest(unittest.TestCase):
     def test_the_log_path_shows_home_as_a_tilde(self):
         rc, out = self.run_it([page()], FIRST, home=str(self.dir))
         self.assertIn("--mark rows in ~/logs/pr-ready.log", out)
+
+    def test_nothing_to_compare_shows_home_as_a_tilde_too(self):
+        rc, out = self.run_it([page()], None, home=str(self.dir))
+        self.assertIn("(~/logs/pr-ready.log does not exist)", out)
+        self.assertNotIn(str(self.dir), out)
+        rc, out = self.run_it([page()], "garbage\n", home=str(self.dir))
+        self.assertIn("no readable --mark rows in ~/logs/pr-ready.log", out)
+        self.assertNotIn(str(self.dir), out)
 
     def test_a_row_goes_to_the_latest_event_before_it(self):
         rows = FIRST + row("2026-12-10T12:01:05Z", B)

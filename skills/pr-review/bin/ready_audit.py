@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """ready_audit.py [--since YYYY-MM-DD] [--list]
 
-Counts the PRs this gh account authored and itself marked ready for review since
-this machine's first ready-check.sh --mark row, against those rows. A ready event
+Counts this gh account's ready-for-review events on PRs it authored since this
+machine's first ready-check.sh --mark row, against those rows. A ready event
 with no row here was marked some other way, or on another machine under the
 same account, so that count is an upper bound, never a count of skips. Reads
 only; prints counts, and with --list the PRs behind each.
@@ -201,12 +201,14 @@ def main(argv: list[str]) -> int:
             return 2
         i += 1
     path = log_path()
+    home = os.path.expanduser("~")
+    shown = "~" + path[len(home):] if path.startswith(home + os.sep) else path
     if not os.path.isfile(path):
-        print(f"ready_audit: no --mark rows on this machine yet ({path} does not exist): nothing to compare")
+        print(f"ready_audit: no --mark rows on this machine yet ({shown} does not exist): nothing to compare")
         return 0
     rows, bad = read_rows(path)
     if not rows:
-        print(f"ready_audit: no readable --mark rows in {path}: nothing to compare")
+        print(f"ready_audit: no readable --mark rows in {shown}: nothing to compare")
         return 0
     start = rows[0]["at"]
     if since is not None:
@@ -228,8 +230,6 @@ def main(argv: list[str]) -> int:
     if count > len(prs):
         res["truncated"].insert(0, (None, f"search: {count} PRs, {len(prs)} read (GitHub returns at most "
                                           f"{SEARCH_CAP}, and pages shift when a PR opens mid-read)"))
-    home = os.path.expanduser("~")
-    shown = "~" + path[len(home):] if path.startswith(home + os.sep) else path
     print(f"ready_audit: since {start:{STAMP}}, {len(prs)} PRs this gh account authored, "
           f"against {len(rows)} --mark rows in {shown}")
     lines = [

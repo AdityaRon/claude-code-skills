@@ -104,7 +104,8 @@ Mutations (run.py --mutate applies each and expects this file to fail):
   held-peer-flag-ignored: check_draft.py: `covered(cfg, stamp, data, (args.peer or hub._draft(args.file).get("from", "")).strip(), kept)` => `covered(cfg, stamp, data, hub._draft(args.file).get("from", "").strip(), kept)`
   held-kept-unsaid: check_draft.py: `    for h in kept:` => `    for h in []:`
   kept-owner-unnamed: check_draft.py: `(f"a draft from {who}" if who else` => `("a draft" if who else`
-  kept-unnamed-as-peer: check_draft.py: `if who else "a draft with no `from:` (the comms session's own)")` => `if who else "a draft from ")`
+  kept-unnamed-as-peer: check_draft.py: `if who else "an unnamed draft (the comms session's own)")` => `if who else "a draft from ")`
+  header-value-crosses-line: hub.py: `(to|from|kind|reason|needs):[ \t]*(.+)$` => `(to|from|kind|reason|needs):\s*(.+)$`
   resent-bytes-fresh: check_draft.py: `if s.get("sha256") == stamp["sha256"]:` => `if False:`
   clash-unchecked: check_draft.py: `    why = clash(cfg, stamp, p, args.max_age)` => `    why = ""`
   channel-unrecorded: check_draft.py: `stamp.update(channel=(head.get("to", "").split() or [""])[0],` => `stamp.update(channel="",`
@@ -1031,7 +1032,7 @@ class TwoSenders(unittest.TestCase):
             rc, out = gate_file(a, "--record-sent", "1761044400.000200", "--replies", "3", "4")
             self.assertEqual(rc, 0, out)
             self.assertIn(f"released held/app-{T}.md", out)
-            self.assertIn(f"kept held/old-{T}.md: a draft with no `from:` (the comms session's own) for this thread", out,
+            self.assertIn(f"kept held/old-{T}.md: an unnamed draft (the comms session's own) for this thread", out,
                           "one with no from: is comms' own: a peer's send never carried it")
             self.assertIn(f"kept held/ops-{T}.md: a draft from ops for this thread", out)
             b = draft(env, "b.md", f"chan-one reply {T}", "both halves\n", sender="comms")
@@ -1102,6 +1103,25 @@ class TwoSenders(unittest.TestCase):
             gate_file(a, "--reply", T, gh=fake())
             (env.state / "gate" / "zz-half.json").write_text('{"target": "rep')
             self.assertEqual(gate_file(a, "--assert-fresh")[0], 0)
+
+    def test_an_empty_from_line_names_no_one_not_the_next_line(self):
+        with Env() as env:
+            self.hold(env, f"blank-{T}.md", f"chan-one reply {T}", "held, unnamed\n", "")
+            (env.state / "held" / f"bare-{T}.md").write_text(f"comms-hub draft\nto: chan-one reply {T}\nfrom:\nkind: reply\n---\nbare\n")
+            gate(env, "ok\n", "--reply", T, gh=fake())
+            rc, out = gate(env, None, "--record-sent", "1761044400.000200", "--replies", "3", "4", "--peer", "app")
+            self.assertEqual(rc, 0, out)
+            self.assertIn(f"kept held/blank-{T}.md: an unnamed draft (the comms session's own)", out)
+            self.assertIn(f"kept held/bare-{T}.md: an unnamed draft (the comms session's own)", out)
+            self.assertNotIn("from kind", out)
+            mine = env.dir / "mine.md"
+            mine.write_text(f"comms-hub draft\nto: chan-one reply {T2}\nfrom:\nkind: reply\n---\nthe user's own\n")
+            gate_file(mine, "--reply", T2, gh=fake(), now=LATER)
+            rc, out = gate_file(mine, "--record-sent", "1761044500.000300", "--replies", "3", "4", now=LATER)
+            self.assertEqual(rc, 0, out)
+            self.assertIn("owner: none", out, "an empty from: owns no thread")
+            self.assertEqual(sorted(p.name for p in (env.state / "held").iterdir()), [f"bare-{T}.md", f"blank-{T}.md"],
+                             "a send with no name releases unnamed drafts for its own thread only")
 
     def test_a_send_with_no_header_is_its_peer_flags(self):
         with Env() as env:

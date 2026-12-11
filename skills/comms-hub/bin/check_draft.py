@@ -620,7 +620,7 @@ def record_sent(args, cfg) -> int:
         print(f"released held/{h.name}: it went out with this message (kept as sent/{day}/held-{h.name})")
     for h in kept:
         who = hub._draft(str(h)).get("from", "").strip()
-        print(f"kept held/{h.name}: " + (f"a draft from {who}" if who else "a draft with no `from:` (the comms session's own)")
+        print(f"kept held/{h.name}: " + (f"a draft from {who}" if who else "an unnamed draft (the comms session's own)")
               + " for this thread, which this message did not merge (--merges at the gate names one it did)")
     return 0
 
