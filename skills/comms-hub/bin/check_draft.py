@@ -645,7 +645,7 @@ def note_owner(args, cfg, stamp: dict, channel: str) -> None:
         # a permalink once printed that a live send was a scheduled one.
         thread = "" if scheduled else (hub.slack_ts(args.record_sent) or [""])[0]
     if not peer:
-        print("owner: none (no --peer, no `from:` in the header): a reply in this thread routes by repo, ticket "
+        print("owner: none (no --peer, and no name in the header's `from:`): a reply in this thread routes by repo, ticket "
               "or channel, or is asked about")
     elif channel and thread:
         hub.own_thread(cfg, channel, thread, peer)
