@@ -203,12 +203,12 @@ def main(argv: list[str]) -> int:
     path = log_path()
     home = os.path.expanduser("~")
     shown = "~" + path[len(home):] if path.startswith(home + os.sep) else path
-    if not os.path.isfile(path):
-        print(f"ready_audit: no --mark rows on this machine yet ({shown} does not exist): nothing to compare")
-        return 0
     try:
         rows, bad = read_rows(path)
-    except OSError as e:
+    except FileNotFoundError:
+        print(f"ready_audit: no --mark rows on this machine yet ({shown} does not exist): nothing to compare")
+        return 0
+    except OSError as e:   # a folder it cannot search too: isfile() reads that as missing
         print(f"ready_audit: cannot read {shown}: {e.strerror or type(e).__name__}")
         return 2
     if not rows:

@@ -1546,7 +1546,7 @@ def _draft(path: str) -> dict:
     head, sep, body = text.partition("\n---\n")
     if not sep:
         head, body = text, ""
-    fields = dict(re.findall(r"^(to|from|kind|reason|needs):[ \t]*(\S.*)$", head, re.M))  # an empty one is absent
+    fields = dict(re.findall(r"^(to|from|kind|reason|needs):[ \t]*(.+)$", head, re.M))  # an empty one is absent
     claim = re.search(r"^- (\S+)", head.split("claims:", 1)[1], re.M) if "claims:" in head else None
     first = next((ln.strip() for ln in body.splitlines() if ln.strip()), "")
     return {**fields, "claim": claim.group(1) if claim else "", "first": first, "body": body}
