@@ -93,18 +93,36 @@ Mutations that must turn this file red (deleting any check must be seen):
   walk-enters-skipped: skill_lint.py: `        dirs[:] = sorted(d for d in dirs if d not in NOT_READ)` => `        dirs[:] = sorted(dirs)`
   gh-verbs-off: skill_lint.py: `w = gh_write(src, name) if is_shell(name) and not custom else None` => `w = None`
   gh-past-custom-verbs: skill_lint.py: `w = gh_write(src, name) if is_shell(name) and not custom else None` => `w = gh_write(src, name) if is_shell(name) else None`
-  gh-anywhere: skill_lint.py: `_CMD_START = (r"(?:^|[;&|(){`!]|` => `_CMD_START = (r"(?:|^|[;&|(){`!]|`
+  gh-anywhere: skill_lint.py: `r"(?:\\Z|[;&|(){`!]|\\b(?:"` => `r"(?:|\\Z|[;&|(){`!]|\\b(?:"`
+  gh-line-start-unread: skill_lint.py: `r"(?:\\Z|[;&|(){`!]|\\b(?:"` => `r"(?:[;&|(){`!]|\\b(?:"`
+  gh-keyword-unread: skill_lint.py: `_rev("then", "do", "else", "elif", "if", "while", "until")` => `_rev("then", "do", "else", "if", "while", "until")`
+  gh-prefix-unread: skill_lint.py: `_rev("command", "exec", "time", "nohup")` => `_rev("command", "time")`
+  gh-env-assign-unread: skill_lint.py: `r"[ \\t]+)*" + _rev("env")` => `r"[ \\t]+){0}" + _rev("env")`
+  gh-timeout-arg-unread: skill_lint.py: `+ r"|[^\\s;&|]+[ \\t]+" + _rev("timeout")` => `+ r"|" + _rev("timeout")`
   gh-quotes-read: skill_lint.py: `buf.append(c if c == q or not blank_quotes else "_")` => `buf.append(c)`
   gh-trailing-comment-read: skill_lint.py: `        elif c == "#" and (i == 0 or line[i - 1] in " \\t"):` => `        elif False:`
   gh-data-heredoc-read: skill_lint.py: `out.append("" if mode == "gh" else line)` => `out.append(line)`
-  gh-assign-unbounded: skill_lint.py: `_ASSIGN_WORD = r"\\w+=[^\\s;&|]*"` => `_ASSIGN_WORD = r"\\w+=\\S*"`
+  gh-assign-unbounded: skill_lint.py: `_ASSIGN_REV = r"[^\\s;&|]*=\\w+"` => `_ASSIGN_REV = r"\\S*=\\w+"`
   gh-repo-flag-unread: skill_lint.py: `_GH_REPO = r"(?:[ \\t]+(?:-R[ \\t]*|--repo[ =])[^\\s;&|]+)*"` => `_GH_REPO = r""`
-  gh-word-end: skill_lint.py: `+ r")(?![\\w-]))")` => `+ r"))")`
+  gh-word-end: skill_lint.py: `+ r")(?![\\w-])")` => `+ r")")`
+  gh-blank-unchecked: skill_lint.py: `if g + 2 > skip and line[g + 2:g + 3] in (" ", "\\t"):` => `if g + 2 > skip:`
+  gh-skip-off: skill_lint.py: `skip = _GH_LOOP.match(line, g).end()` => `skip = 0`
+  gh-skip-past-the-repo-words: skill_lint.py: `skip = _GH_LOOP.match(line, g).end()` => `skip = len(line)`
+  gh-tail-read-first: skill_lint.py: `if _CMD_START_REV.match(rline, len(line) - g):` => `if _GH_TAIL.match(line, g) and _CMD_START_REV.match(rline, len(line) - g):`
+  body-word-view-off: skill_lint.py: `out.append(_words(line, mode == "gh"))` => `out.append(line)`
+  body-shell-mode-off: skill_lint.py: `                elif shell and mode:` => `                elif False:`
+  backslash-opens-quote: skill_lint.py: `        elif c == "\\\\" and i + 1 < len(line):` => `        elif False:`
   py-gh-list-off: skill_lint.py: `(?:\\[\\s*|["']gh["']\\s*,\\s*)(?:` => `(?!)(?:`
   py-gh-comment-line: skill_lint.py: `(?m)^(?![ \\t]*#)[^\\n]*?` => `(?m)^[^\\n]*?`
   py-gh-any-pair: skill_lint.py: `(?:\\[\\s*|["']gh["']\\s*,\\s*)(?:` => `(?:`
   flag-word-start: skill_lint.py: `return re.search(r"(?<![\\w-])" + re.escape(flag)` => `return re.search(re.escape(flag)`
   flag-in-python-text: skill_lint.py: `return any(isinstance(n, ast.Constant) and n.value == flag for n in ast.walk(parse(src)))` => `return flag in src`
+  flag-unparsable-unread: skill_lint.py: `return f'"{flag}"' in src or f"'{flag}'" in src` => `return False`
+  flag-unparsable-any-text: skill_lint.py: `return f'"{flag}"' in src or f"'{flag}'" in src` => `return flag in src`
+  flag-unparsable-single-quote: skill_lint.py: `return f'"{flag}"' in src or f"'{flag}'" in src` => `return f'"{flag}"' in src`
+  flag-unparsable-raises: skill_lint.py: `    except SyntaxError:
+        return f'"{flag}"'` => `    except KeyError:
+        return f'"{flag}"'`
   flag-unvalidated: skill_lint.py: `if not (isinstance(flag, str) and re.fullmatch(` => `if False and not (isinstance(flag, str) and re.fullmatch(`
   flag-not-passed: skill_lint.py: `if not has_apply(n, sk.scripts[n], flag)]` => `if not has_apply(n, sk.scripts[n])]`
   without-flag-unread: skill_lint.py: `|{without}(?![a-z0-9])"` => `"`
@@ -116,6 +134,7 @@ import contextlib
 import io
 import json
 import os
+import random
 import re
 import time
 import shutil
@@ -156,6 +175,65 @@ def uses(root: Path, value: str) -> None:
     """Put `uses = VALUE` first in ROOT's forge.toml, keeping the rest."""
     toml = root / "forge.toml"
     toml.write_text(f"uses = {value}\n" + (toml.read_text() if toml.exists() else ""))
+
+
+# The oracle: skill_lint.py's gh read at 490324a, verbatim. It took square time on a
+# long line; gh_write must find what it found.
+GH_WRITES = skill_lint.GH_WRITES
+_GH_REPO = r"(?:[ \t]+(?:-R[ \t]*|--repo[ =])[^\s;&|]+)*"
+_ASSIGN_WORD = r"\w+=[^\s;&|]*"   # its value stops at a separator, so the loop is linear
+_ASSIGN = _ASSIGN_WORD + r"[ \t]+"
+_CMD_START = (r"(?:^|[;&|(){`!]|\b(?:then|do|else|elif|if|while|until)\b)[ \t]*(?:" + _ASSIGN + r")*"
+              r"(?:(?:command|exec|time|nohup|env(?:[ \t]+" + _ASSIGN_WORD + r")*|timeout[ \t]+[^\s;&|]+)[ \t]+)*")
+SHELL_GH_WRITE = re.compile(r"(?m)" + _CMD_START + r"(?P<gh>gh" + _GH_REPO + r"[ \t]+(?:"
+                            + "|".join(rf"{g}{_GH_REPO}[ \t]+(?:{v})" for g, v in GH_WRITES.items()) + r")(?![\w-]))")
+
+
+def oracle(src: str, name: str = "t.sh") -> str | None:
+    m = SHELL_GH_WRITE.search(skill_lint.shell_code(src, name, "gh"))
+    return m.group("gh") if m else None
+
+
+def drawn_scripts(seed: int, lines: int):
+    """Scripts of one to four lines in the words the gh read turns on: starts, keywords,
+    VAR=x with ( ) { ` ! | ; in the value, prefixes, -R forms, gh's groups and verbs,
+    quotes and #, and blanks other than space and tab."""
+    r = random.Random(seed)
+    one = r.choice
+    verbs = sorted({v for vs in GH_WRITES.values() for v in vs.split("|")}) + ["view", "readyx", "ready-check"]
+    values = ["", "1", "$(f)", "(", ")", "{", "`", "!", "gh", "(gh", "do", "-R", "a|b", "a;b", "&", "="]
+
+    def assign():
+        return one(["x", "V", "gh", "do", "é"]) + "=" + "".join(one(values) for _ in range(r.randint(0, 2)))
+
+    def prefix():
+        p = one(["command", "exec", "time", "nohup", "env", "timeout", "sudo"])
+        if p == "env":
+            p += "".join(" " + assign() for _ in range(r.randint(0, 2)))
+        return p + (" " + one(["5", "gh", "(", "x=1", "timeout", "a|b", "-R"]) if p == "timeout" else "")
+    kinds = [lambda: one([";", "&", "|", "(", ")", "{", "`", "!", "$(", "&&"]),
+             lambda: one(["then", "do", "else", "elif", "if", "while", "until", "done", "ifx"]),
+             assign, prefix, lambda: one(["gh", "gh", "xgh", "(gh", "gh=1"]),
+             lambda: one(["-R x", "-Rx", "--repo x", "--repo=x", "-R (gh", "-R", "--repo=(gh", "-R  x"]),
+             lambda: one([*GH_WRITES, "api", "x"]), lambda: one(verbs), lambda: one(["#", '"', "'", "\\", "x", "1"])]
+
+    def command():
+        g = one(list(GH_WRITES))
+        words = [one(kinds[:2])()] if r.random() < 0.6 else []
+        words += [assign() for _ in range(one((0, 0, 1, 2)))] + [prefix() for _ in range(one((0, 0, 1, 2)))]
+        words += ["gh"] + [kinds[5]() for _ in range(one((0, 0, 1, 2)))] + [g] + [kinds[5]() for _ in range(one((0, 0, 0, 1)))]
+        words.append(one(GH_WRITES[g].split("|")) if r.random() < 0.8 else one(verbs))
+        return [one(kinds)() if r.random() < 0.1 else w for w in words]
+    done = 0
+    while done < lines:
+        n = r.randint(1, 4)
+        done += n
+        out = []
+        for _ in range(n):
+            words = [w for _ in range(r.randint(1, 3)) for w in (command() if r.random() < 0.5 else
+                                                                  [one(kinds)() for _ in range(r.randint(1, 10))])]
+            out.append("".join(w + one([" "] * 12 + ["\t", "", "", "  ", "\xa0", "\x0b", "\r"]) for w in words))
+        yield "\n".join(out)
 
 
 
@@ -441,6 +519,12 @@ class FlatLayoutTest(unittest.TestCase):
         self.assertTrue(skill_lint.has_apply("tool.sh", "cat <<'EOF'\n# --apply\nEOF\n"))   # printed: data
         self.assertNotIn("--apply", skill_lint.shell_code("bash <<'EOF'\n# --apply\nEOF\n"))
 
+    def test_a_body_a_shell_runs_is_read_as_its_code_lines_are(self):
+        # Its trailing comments cut and, for gh, its quoted text blanked.
+        self.assertEqual(skill_lint.gh_write("bash <<'EOF'\nx=1 gh pr merge 1\nEOF\n"), "gh pr merge")
+        self.assertIsNone(skill_lint.gh_write("bash <<'EOF'\necho \"then gh pr merge 1\"\nEOF\n"))
+        self.assertFalse(skill_lint.has_apply("t.sh", "bash <<'EOF'\ntrue  # --apply\nEOF\n"))
+
     def test_a_heredoc_ends_at_its_exact_terminator(self):
         self.assertIn("# x", skill_lint.shell_code("cat <<EOF\n  EOF\n# x\nEOF\n"))
         self.assertEqual(skill_lint.shell_code("cat <<-EOF\n\t# x\n\tEOF\n# y\n"), "cat <<-EOF\n\t# x\n\tEOF\n")
@@ -492,7 +576,10 @@ class FlatLayoutTest(unittest.TestCase):
                  'echo "lint & gh pr ready, in that order"', "echo 'or, by hand: $(gh pr merge 12)'",
                  'bad "then gh secret set X --repo $R"', "gh repo autolink list", 'echo "a \\"; gh pr merge 1"',
                  "echo run gh pr merge 1 by hand"]
-        writes += ["echo ${#a[@]}; gh pr merge 1", 'echo "#1" && gh pr close 1']
+        writes += ["echo ${#a[@]}; gh pr merge 1", 'echo "#1" && gh pr close 1', "nohup gh pr merge 1",
+                   "exec gh pr merge 1", "env A=1 B=2 gh pr merge 1", "until gh pr merge 1; do :; done",
+                   "x=$(f) y=`g` gh pr merge 1"]
+        reads += ["x=a|b gh pr merge 1"]   # a pipe ends the value: b is the command
         for line in writes:
             self.assertTrue(skill_lint.gh_write(line), line)
         for line in reads:
@@ -500,12 +587,54 @@ class FlatLayoutTest(unittest.TestCase):
         self.assertEqual(skill_lint.gh_write('if ! OUT=$(gh -R o/r pr ready "$PR" 2>&1); then'), "gh -R o/r pr ready")
         self.assertIsNone(skill_lint.gh_write("cat <<'EOF'\nusage:\n  gh pr merge \"$1\" --squash\nEOF\n"), "printed")
         self.assertEqual(skill_lint.gh_write("bash <<'EOF'\ngh pr merge 1  # now\nEOF\n"), "gh pr merge")
+        # The first gh is no write; the one in its -R value after the group is.
+        self.assertEqual(skill_lint.gh_write("gh pr -R (gh pr merge 1"), "gh pr merge")
 
-    def test_a_long_line_of_assignments_lints_in_linear_time(self):
-        line = "V=1; " * 20000
-        t0 = time.monotonic()
-        self.assertIsNone(skill_lint.gh_write(line))
-        self.assertLess(time.monotonic() - t0, 2.0, "quadratic: each ; read the line to its end")
+    def test_gh_write_finds_what_the_pattern_it_replaced_found(self):
+        """SHELL_GH_WRITE above, on every shell script in the skills folder and on drawn ones."""
+        scripts = sorted(HERE.parent.parent.glob("*/**/*.sh"))
+        self.assertGreaterEqual(sum("fixtures" in p.parts for p in scripts), 3, scripts)
+        writes = 0
+        for name, src in [(p.name, p.read_text()) for p in scripts] + [("t.sh", s) for s in drawn_scripts(43, 5000)]:
+            try:
+                want = oracle(src, name)
+            except skill_lint.Unreadable:
+                self.assertRaises(skill_lint.Unreadable, skill_lint.gh_write, src, name)
+                continue
+            writes += want is not None
+            self.assertEqual(skill_lint.gh_write(src, name), want, src)
+        self.assertGreater(writes, 250, "the drawn scripts hold writes, not only misses")
+
+    def test_twice_the_line_takes_about_twice_the_time(self):
+        """Each shape took square time, four times as long at twice the length, in the read
+        this replaced or with one of gh_write's guards gone (the mutations above)."""
+        shapes = {
+            "x=$(f) words": lambda n: "x=$(f) " * n + "gh pr view 1",
+            "a keyword in each value": lambda n: "x=do " * n + "gh pr view 1",
+            "env words": lambda n: "env x=( " * n + "gh pr view 1",
+            "timeout words": lambda n: "timeout ( " * n + "gh pr view 1",
+            "-R values ending in gh": lambda n: "gh" + " -R (gh" * n,
+            "-R values after the group": lambda n: "gh pr" + " -R (gh" * n,
+            "gh with no blank after it": lambda n: "gh=1 " * n + "gh pr view 1",
+            "writes where no command starts": lambda n: "xgh" + " -R xgh" * n + " pr merge",
+        }
+
+        def best(line):
+            took = []
+            for _ in range(3):
+                t0 = time.perf_counter()
+                skill_lint.gh_write(line)
+                took.append(time.perf_counter() - t0)
+            return min(took)
+        for name, shape in shapes.items():
+            t1, t2 = best(shape(1000)), best(shape(2000))
+            # The floor keeps timer noise on a fast read from reading as growth.
+            self.assertLess(t2 / max(t1, 0.005), 3, f"{name}: {t1:.4f}s, then {t2:.4f}s at twice the length")
+
+    def test_a_backslash_outside_quotes_opens_no_string(self):
+        self.assertEqual(skill_lint.gh_write('echo \\" ; gh pr merge 1'), "gh pr merge")
+        self.assertEqual(skill_lint.gh_write("echo \\' && gh pr close 1"), "gh pr close")
+        self.assertIsNone(skill_lint.gh_write('echo \\"; echo "x; gh pr merge 1"'))
 
     def test_gh_write_subcommands_as_a_python_argument_list(self):
         writes = ['gh.run(["pr", "merge", str(n), "--squash"])', "run(['gh', 'issue', 'comment', n])",
@@ -530,6 +659,12 @@ class FlatLayoutTest(unittest.TestCase):
         self.assertFalse(sh("t.py", 'x = 1  # pass "--mark" to mark it\n', "--mark"))
         self.assertFalse(sh("t.py", '"""Run it with "--mark" to mark."""\n', "--mark"))
         self.assertFalse(sh("t.py", 'p.add_argument("--marker")\n', "--mark"))
+
+    def test_python_that_does_not_parse_counts_the_flag_only_in_quotes(self):
+        sh = skill_lint.has_apply
+        self.assertTrue(sh("t.py", 'def f(:\n    p.add_argument("--mark")\n', "--mark"))
+        self.assertTrue(sh("t.py", "def f(:\n    p.add_argument('--mark')\n", "--mark"))
+        self.assertFalse(sh("t.py", "def f(:\n    pass  # run it with --mark\n", "--mark"))
 
     def test_a_gh_write_waits_for_the_flag_forge_toml_names(self):
         with Workdir("flat-sh", "flat-sh") as root:
