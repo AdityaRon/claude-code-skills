@@ -122,12 +122,22 @@ SHELL_WRITE_VERBS = [
 # if/while/until, past VAR=x words and command/exec/time/nohup/env/timeout N.
 # So a message that names one (echo "then gh pr ready 12") is not a write.
 _GH_REPO = r"(?:[ \t]+(?:-R[ \t]*|--repo[ =])[^\s;&|]+)*"
-_ASSIGN_WORD = r"\w+=[^\s;&|]*"   # its value stops at a separator, so the loop is linear
-_ASSIGN = _ASSIGN_WORD + r"[ \t]+"
-_CMD_START = (r"(?:^|[;&|(){`!]|\b(?:then|do|else|elif|if|while|until)\b)[ \t]*(?:" + _ASSIGN + r")*"
-              r"(?:(?:command|exec|time|nohup|env(?:[ \t]+" + _ASSIGN_WORD + r")*|timeout[ \t]+[^\s;&|]+)[ \t]+)*")
-SHELL_GH_WRITE = re.compile(r"(?m)" + _CMD_START + r"(?P<gh>gh" + _GH_REPO + r"[ \t]+(?:"
-                            + "|".join(rf"{g}{_GH_REPO}[ \t]+(?:{v})" for g, v in GH_WRITES.items()) + r")(?![\w-]))")
+_GH_LOOP = re.compile(r"gh" + _GH_REPO)
+_GH_TAIL = re.compile(r"gh" + _GH_REPO + r"[ \t]+(?:"
+                      + "|".join(rf"{g}{_GH_REPO}[ \t]+(?:{v})" for g, v in GH_WRITES.items()) + r")(?![\w-])")
+_ASSIGN_REV = r"[^\s;&|]*=\w+"   # VAR=x reversed; its value stops at a separator
+
+
+def _rev(*words: str) -> str:
+    return "|".join(w[::-1] for w in words)
+
+
+# The words before a gh, reversed: prefixes nearest the gh, then VAR=x words,
+# then the start; \Z is the line's start.
+_CMD_START_REV = re.compile(
+    r"(?:[ \t]+(?:" + _rev("command", "exec", "time", "nohup") + r"|(?:" + _ASSIGN_REV + r"[ \t]+)*" + _rev("env")
+    + r"|[^\s;&|]+[ \t]+" + _rev("timeout") + r"))*(?:[ \t]+" + _ASSIGN_REV + r")*[ \t]*"
+    r"(?:\Z|[;&|(){`!]|\b(?:" + _rev("then", "do", "else", "elif", "if", "while", "until") + r")\b)")
 SH_MASKED = re.compile(r"\bmask\.py\b[^\n]*--filter")
 SH_SELF_TEST = re.compile(r"--self-test\b")
 SCRIPT_REF = re.compile(r"(?<![\w.$-])((?:[\w.~${}<>-]*/)*[\w.-]+\.(?:py|sh))\b")
@@ -450,9 +460,25 @@ def _words(line: str, blank_quotes: bool) -> str:
 
 
 def gh_write(src: str, name: str = "script") -> str | None:
-    """The first gh write subcommand a shell script runs, or None."""
-    m = SHELL_GH_WRITE.search(shell_code(src, name, "gh"))
-    return m.group("gh") if m else None
+    """The first gh write subcommand a shell script runs, or None: per line, the
+    first gh followed by a blank, where a command starts, with a write after it.
+    The start is read backwards from the gh; read forward from each ( or ) of a
+    long VAR=$(f) chain, it re-read the chain to the line's end, in square time."""
+    for line in shell_code(src, name, "gh").split("\n"):
+        rline, skip, g = "", 0, line.find("gh")
+        while g >= 0:
+            if g + 2 > skip and line[g + 2:g + 3] in (" ", "\t"):
+                rline = rline or line[::-1]
+                # The start first: read first, the write takes square time on xgh -R xgh ... pr merge.
+                if _CMD_START_REV.match(rline, len(line) - g):
+                    m = _GH_TAIL.match(line, g)
+                    if m:
+                        return m.group(0)
+                    # A gh that ends a -R value in this one's -R words has the
+                    # same words after it, so it is no write either.
+                    skip = _GH_LOOP.match(line, g).end()
+            g = line.find("gh", g + 2)
+    return None
 
 
 def has_apply(name: str, src: str, flag: str = "--apply") -> bool:
