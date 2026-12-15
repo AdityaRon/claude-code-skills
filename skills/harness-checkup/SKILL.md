@@ -14,6 +14,9 @@ no measurement of its own.
 2. Relay the three costs as printed: the value, its n, its window, and the line
    it is measured against (the multiple is value / line). Say in a clause what
    each line means. Then the "Below these" line.
+   Then the "Week over week" lines, as printed: spend as a percent change on the
+   week before, the rest as shares with their change in points, and each n/a
+   with its reason. When it prints "no earlier week", relay that and its reason.
 3. Give each cost its fix, from the harness docs:
 
 | Cost | Fix |
@@ -22,6 +25,8 @@ no measurement of its own.
 | calls held by prompts then approved | docs/permission-friction.md: which guard asked, and which asks are policy calls for the owner |
 | slowest Bash guard p95 | `bash doctor.sh --latency`, in the harness clone |
 | job folders on disk | `python3 ~/.claude/disk-space.py prune` (a listing; only `--apply` deletes) |
+| the advisor, share of spend | no fix in the docs; `python3 ~/.claude/spend-report.py` gives its calls and fresh tokens each, which says whether the cost is many calls or large reads |
+| subagents, share of spend | `python3 ~/.claude/spend-report.py` names the costliest subagents; docs/guards.md, `subagent-cache-guard`: gaps past a subagent's 5-minute cache |
 | memory index | the memory-archive skill |
 
 4. Say what it could not tell: a tool it names as failed (with its exit
