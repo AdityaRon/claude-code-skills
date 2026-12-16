@@ -93,9 +93,10 @@ description: How to write, return or delegate a PR review, answer review comment
 
 - Reviewing for an approver (as a subagent or another session): post
   nothing. Return the head sha, what you read and did not, the blocking asks,
-  each shared setting the diff changes in plain words, and "approvable" or
-  "not approvable, because". Never approvable while a shared setting is
-  unmeasured: a config line among feature lines gets approved unread.
+  each `[question]` that would block if confirmed, each shared setting the
+  diff changes in plain words, and "approvable" or "not approvable, because".
+  Never approvable while a shared setting is unmeasured: a config line among
+  feature lines gets approved unread.
 - Reviewing for the author before ready: post nothing, change nothing, and
   give no verdict. Return the head sha, what you read and did not, and each
   finding numbered, with `file`:line, its trigger, and `[blocking]` or not
@@ -107,7 +108,10 @@ description: How to write, return or delegate a PR review, answer review comment
   it held under. For each branch or mapping a test is said to cover,
   delete it in a throwaway worktree at that head and run the nearest test
   file.
-- A delegated reviewer does not delegate.
+- A delegated reviewer, subagent or session, does not delegate, and calls
+  the advisor only if the brief says so: its checks are the mutation runs
+  and the caller's read of each finding. A finding you cannot settle is a
+  `[question]` that says what would settle it.
 - Delegating: say who the review is for (approver or author) and give the
   base..head range and the PR's stated purpose, not session history, your
   conclusion, or what you suspect: a brief that says where to look narrows
