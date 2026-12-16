@@ -93,9 +93,10 @@ description: How to write, return or delegate a PR review, answer review comment
 
 - Reviewing for an approver (as a subagent or another session): post
   nothing. Return the head sha, what you read and did not, the blocking asks,
-  each shared setting the diff changes in plain words, and "approvable" or
-  "not approvable, because". Never approvable while a shared setting is
-  unmeasured: a config line among feature lines gets approved unread.
+  each `[question]` that would block if confirmed, each shared setting the
+  diff changes in plain words, and "approvable" or "not approvable, because".
+  Never approvable while a shared setting is unmeasured: a config line among
+  feature lines gets approved unread.
 - Reviewing for the author before ready: post nothing, change nothing, and
   give no verdict. Return the head sha, what you read and did not, and each
   finding numbered, with `file`:line, its trigger, and `[blocking]` or not
