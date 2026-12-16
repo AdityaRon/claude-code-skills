@@ -107,7 +107,10 @@ description: How to write, return or delegate a PR review, answer review comment
   it held under. For each branch or mapping a test is said to cover,
   delete it in a throwaway worktree at that head and run the nearest test
   file.
-- A delegated reviewer does not delegate.
+- A delegated reviewer does not delegate, and does not call the advisor
+  unless the brief says so: its checks are the mutation runs and the caller's
+  read of each finding. Mark a finding you cannot settle as uncertain, and
+  say what would settle it.
 - Delegating: say who the review is for (approver or author) and give the
   base..head range and the PR's stated purpose, not session history, your
   conclusion, or what you suspect: a brief that says where to look narrows

@@ -27,7 +27,7 @@ no measurement of its own.
 | calls held by prompts then approved | docs/permission-friction.md: which guard asked, and which asks are policy calls for the owner |
 | slowest Bash guard p95 | `bash doctor.sh --latency`, in the harness clone |
 | job folders on disk | `python3 ~/.claude/disk-space.py prune` (a listing; only `--apply` deletes) |
-| the advisor, share of spend | no fix in the docs; its line already gives its calls and fresh tokens a call, which says whether the cost is many calls or large reads |
+| the advisor, share of spend | its line says who calls it, how often and how much each call sends. From subagents: no setting turns it off for them alone, so each brief says not to call it. From main sessions: fewer calls, or a fresh session before a large one |
 | subagents, share of spend | `python3 ~/.claude/spend-report.py` names the costliest subagents; docs/guards.md, `subagent-cache-guard`: gaps past a subagent's 5-minute cache |
 | memory index | the memory-archive skill |
 
