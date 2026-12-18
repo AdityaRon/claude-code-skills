@@ -66,6 +66,22 @@ Mutations (run.py --mutate applies each and expects this file to fail):
   mark-failure-ignored: ready-check.sh: `echo "ready-check: gh pr ready $PR failed: $OUT"; exit 2` => `true`
   mark-unlogged: ready-check.sh: `>> "$LOG"; } 2>/dev/null` => `> /dev/null; } 2>/dev/null`
   kind-unchecked: ready-check.sh: `''|docs|comments|generated|pin) ;;` => `*) ;;`
+  status-unposted: ready-check.sh: `      echo "status ready-check posted on ${HEAD:0:7}"` => `      true`
+  status-failure-ignored: ready-check.sh: `could not post the ready-check status on $HEAD: $OUT"; exit 2` => `could not post the ready-check status on $HEAD: $OUT"`
+  status-on-exempt-delta: ready-check.sh: `if [[ -n "$SHA" && $EXEMPT -eq 0 ]]; then
+    if OUT=$(gh api` => `if [[ $MARK -eq 1 ]]; then
+    if OUT=$(gh api`
+  status-context-wrong: ready-check.sh: `-f context=ready-check \` => `-f context=ready \`
+  status-state-wrong: ready-check.sh: `-f state=success` => `-f state=pending`
+  pre-ready-ignored: ready-check.sh: `[[ -f "$TOP/.github/pre-ready.sh" ]]; then` => `[[ -f "$TOP/.github/none.sh" ]]; then`
+  pre-ready-failure-ok: ready-check.sh: `    echo "NOT READY: .github/pre-ready.sh failed; last 15 lines:"
+    printf '%s\n' "$PRE" | tail -n 15
+    RC=1` => `    echo "NOT READY: .github/pre-ready.sh failed; last 15 lines:"
+    printf '%s\n' "$PRE" | tail -n 15`
+  pre-ready-tail-15: ready-check.sh: `tail -n 15` => `tail -n 3`
+  pre-ready-any-checkout: ready-check.sh: `if [[ "$CO" != "$HEAD" ]]; then` => `if false; then`
+  pre-ready-before-checks: ready-check.sh: `if [[ $RC -eq 0 ]] && TOP=` => `if TOP=`
+  pre-ready-from-cwd: ready-check.sh: `(cd "$TOP" && bash` => `(bash`
 """
 from __future__ import annotations
 
@@ -100,6 +116,9 @@ case "$1 $2" in
     echo headRefOid >> "$FAKE_LOG.views" ;;
   "api repos/{owner}/{repo}/"*)
     [[ -n "${FAKE_API_FAIL:-}" ]] && { echo "HTTP 403: Resource not accessible" >&2; exit 1; }
+    case "$2" in */statuses/*)
+      [[ -n "${FAKE_STATUS_FAIL:-}" ]] && { echo "HTTP 422: Validation Failed" >&2; exit 1; }
+      echo '{"state":"success"}'; exit 0 ;; esac
     case "$2" in */compare/*)
       [[ -n "${FAKE_COMPARE_FAIL:-}" ]] && { echo "HTTP 404: Not Found" >&2; exit 1; }
       printf '%s\n' "$FAKE_COMPARE"; exit 0 ;; esac
@@ -155,7 +174,7 @@ class GhFake(unittest.TestCase):
 
     def run_it(self, *args, head=HEAD, required=None, all_=None, rc=0, protected="", rules="", head2="",
                api_fail="", branch=None, compare=None, compare_fail="", draft="true", ready_rc=0,
-               flip="", undo_rc=0, config=None, url=""):
+               flip="", undo_rc=0, config=None, url="", cwd=None, status_fail=""):
         for f in ("log.views", "log.flip"):
             (self.dir / f).unlink(missing_ok=True)
         names = [n for n in protected.split("\n") if n]
@@ -171,8 +190,9 @@ class GhFake(unittest.TestCase):
                "FAKE_BRANCH": json.dumps(branch), "FAKE_RULES": json.dumps(ruleset), "FAKE_HEAD2": head2,
                "FAKE_API_FAIL": api_fail, "FAKE_COMPARE": json.dumps(compare or {}),
                "FAKE_COMPARE_FAIL": compare_fail, "FAKE_DRAFT": draft, "FAKE_READY_RC": str(ready_rc),
-               "FAKE_FLIP": flip, "FAKE_UNDO_RC": str(undo_rc), "FAKE_URL": url, "CLAUDE_CONFIG_DIR": str(config or self.dir)}
-        p = subprocess.run(["bash", str(SCRIPT), "17", *args], capture_output=True, text=True, env=env, timeout=30)
+               "FAKE_FLIP": flip, "FAKE_UNDO_RC": str(undo_rc), "FAKE_URL": url, "FAKE_STATUS_FAIL": status_fail, "CLAUDE_CONFIG_DIR": str(config or self.dir)}
+        p = subprocess.run(["bash", str(SCRIPT), "17", *args], capture_output=True, text=True, env=env, timeout=30,
+                           cwd=cwd or self.dir)
         return p.returncode, p.stdout + p.stderr
 
 
@@ -545,6 +565,113 @@ class Mark(GhFake):
         self.assertEqual(rc, 0, out)
         self.assertFalse(self.marked(), out)
         self.assertEqual(self.ready_log(), [])
+
+
+class Status(GhFake):
+    """--mark at the reviewed head posts a ready-check commit status there, for
+    a branch rule to require: a later push leaves it on the old commit."""
+
+    def posted(self):
+        return [c for c in self.log.read_text().splitlines() if c.startswith("api repos/{owner}/{repo}/statuses/")]
+
+    def test_a_mark_at_the_reviewed_head_posts_the_status(self):
+        rc, out = self.run_it("--mark", "--reviewed-sha", HEAD, "--repo", "acme/app")
+        self.assertEqual(rc, 0, out)
+        self.assertIn(f"status ready-check posted on {HEAD[:7]}", out)
+        self.assertEqual(self.posted(), [
+            f"api repos/{{owner}}/{{repo}}/statuses/{HEAD} -X POST -f state=success -f context=ready-check "
+            f"-f description=reviewed {HEAD[:7]} GH_REPO=acme/app"])
+
+    def test_a_status_that_cannot_be_posted_exits_nonzero_and_says_so(self):
+        rc, out = self.run_it("--mark", "--reviewed-sha", HEAD, status_fail="1")
+        self.assertEqual(rc, 2, out)
+        self.assertIn("WARNING: could not post the ready-check status", out)
+        self.assertIn("HTTP 422", out)
+
+    def test_not_ready_posts_no_status(self):
+        rc, out = self.run_it("--mark", "--reviewed-sha", HEAD, required=checks(("ci", "fail")))
+        self.assertEqual((rc, self.posted()), (1, []), out)
+        rc, out = self.run_it("--mark", "--reviewed-sha", "b" * 40)
+        self.assertEqual((rc, self.posted()), (1, []), out)
+
+    def test_without_mark_no_status_is_posted(self):
+        rc, out = self.run_it("--reviewed-sha", HEAD)
+        self.assertEqual((rc, self.posted()), (0, []), out)
+
+    def test_a_pr_already_ready_or_marked_past_the_review_posts_none(self):
+        rc, out = self.run_it("--mark", "--reviewed-sha", HEAD, draft="false")
+        self.assertEqual((rc, self.posted()), (0, []), out)
+        rc, out = self.run_it("--mark", "--reviewed-sha", "b" * 40, compare=delta("tests/test_x.py"))
+        self.assertEqual((rc, self.posted()), (0, []), out)
+        self.assertIn("MARKED READY", out)
+
+
+class PreReady(GhFake):
+    """A checkout's .github/pre-ready.sh runs before READY, at the PR head only."""
+
+    def repo(self, script=None, mode=0o755):
+        d = self.dir / "repo"
+        shutil.rmtree(d, ignore_errors=True)
+        d.mkdir()
+        git = lambda *a: subprocess.run(["git", "-C", str(d), *a], check=True, capture_output=True, text=True).stdout.strip()
+        git("init", "-q")
+        git("config", "user.email", "t@example.com")
+        git("config", "user.name", "t")
+        if script is not None:
+            (d / ".github").mkdir()
+            (d / ".github" / "pre-ready.sh").write_text(script)
+            (d / ".github" / "pre-ready.sh").chmod(mode)
+        (d / "f").write_text("x")
+        git("add", "-A")
+        git("commit", "-q", "-m", "c")
+        return d, git("rev-parse", "HEAD")
+
+    def test_no_pre_ready_script_behaves_as_before(self):
+        d, sha = self.repo()
+        rc, out = self.run_it("--reviewed-sha", sha, head=sha, cwd=d)
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("pre-ready", out)
+        self.assertTrue(out.rstrip().endswith("\nREADY"), out)
+
+    def test_a_passing_script_runs_from_the_top_level_and_ready_follows(self):
+        d, sha = self.repo('echo "ran in $(pwd)" > ran.txt\n', mode=0o644)
+        sub = d / "sub"
+        sub.mkdir()
+        rc, out = self.run_it("--reviewed-sha", sha, head=sha, cwd=sub)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("pre-ready: .github/pre-ready.sh passed", out)
+        self.assertTrue(out.rstrip().endswith("\nREADY"), out)
+        self.assertEqual((d / "ran.txt").read_text().split(" in ", 1)[1].strip(), str(d.resolve()))
+
+    def test_a_failing_script_is_not_ready_with_the_last_15_lines(self):
+        d, sha = self.repo('for i in $(seq 1 20); do echo "line $i"; done\nexit 3\n')
+        rc, out = self.run_it("--reviewed-sha", sha, head=sha, cwd=d)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("NOT READY: .github/pre-ready.sh failed", out)
+        self.assertIn("line 20", out)
+        self.assertIn("line 6\n", out)
+        self.assertNotIn("line 5\n", out)
+        self.assertNotIn("\nREADY", out)
+
+    def test_a_checkout_not_at_the_head_is_not_ready_and_the_script_does_not_run(self):
+        d, sha = self.repo('touch ran.txt\n')
+        rc, out = self.run_it("--reviewed-sha", HEAD, head=HEAD, cwd=d)
+        self.assertEqual(rc, 1, out)
+        self.assertIn(f"NOT READY: the checkout is at {sha}, not the head {HEAD}", out)
+        self.assertFalse((d / "ran.txt").exists())
+
+    def test_the_script_waits_for_the_cheaper_checks(self):
+        d, sha = self.repo('touch ran.txt\n')
+        rc, out = self.run_it("--reviewed-sha", sha, head=sha, cwd=d, required=checks(("ci", "fail")))
+        self.assertEqual(rc, 1, out)
+        self.assertFalse((d / "ran.txt").exists())
+
+    def test_a_failing_script_stops_the_mark_and_the_status(self):
+        d, sha = self.repo("exit 1\n")
+        rc, out = self.run_it("--mark", "--reviewed-sha", sha, head=sha, cwd=d)
+        self.assertEqual(rc, 1, out)
+        self.assertNotIn("pr ready 17", self.log.read_text())
+        self.assertNotIn("statuses", self.log.read_text())
 
 
 if __name__ == "__main__":
