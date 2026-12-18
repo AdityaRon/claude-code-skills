@@ -31,10 +31,10 @@ Needs macOS or Linux with bash and `git`; Python 3.10 or newer with a TOML reade
 |---|---|---|---|---|
 | [agent-run-forensics](skills/agent-run-forensics/SKILL.md) | Asked what a session or agent did, whether its tests really passed, or whether it edited after testing; reads its transcript, recorded and inferred apart. | Judging the work; what was said. | - | `tests/agent-run-forensics.test.sh`, weekly mutations |
 | [comms-hub](skills/comms-hub/SKILL.md) | Running the recurring tick in the one long-lived comms session: GitHub queue, Slack replies, routing, gating and sending peers' drafts. | Any other session. | harness | `tests/comms-hub.test.sh`, `tests/comms-hub-prereqs.test.sh`, weekly mutations |
-| [harness-checkup](skills/harness-checkup/SKILL.md) | Asked what costs the most on this machine, to check the setup, or why sessions are slow or expensive; relays the three largest costs, and on request the CI failures repeated across recent merged PRs. | General advice about Claude Code. | harness | `tests/harness-checkup.test.sh`, `tests/repeat-failures.test.sh` |
+| [harness-checkup](skills/harness-checkup/SKILL.md) | Asked what costs the most on this machine, to check the setup, or why sessions are slow or expensive; relays the three largest costs, and on request (or monthly) a repeat-failure sweep: the CI failures seen in two or more of the last 50 merged PRs. | General advice about Claude Code. | harness | `tests/harness-checkup.test.sh`, `tests/repeat-failures.test.sh` |
 | [memory-archive](skills/memory-archive/SKILL.md) | Claude Code reports a MEMORY.md index over or near its read limit; proposes lines to archive, never deletions. | Routine maintenance. | harness | lint only |
 | [memory-audit](skills/memory-audit/SKILL.md) | `memory-verify.sh` reports STALE or TRIAGE, or a memory's claim about a PR or ticket looks out of date. | Tidying or index size. | harness | lint only |
-| [pr-review](skills/pr-review/SKILL.md) | Writing a PR review, answering review comments, deferring or asking for a review. | - | - | `tests/pr-review.test.sh`, weekly mutations |
+| [pr-review](skills/pr-review/SKILL.md) | Writing a PR review, answering review comments, deferring or asking for a review, marking a PR ready (its `ready-check.sh --mark` posts the `ready-check` status main requires). | - | - | `tests/pr-review.test.sh`, weekly mutations |
 | [skill-forge](skills/skill-forge/SKILL.md) | Starting in a new job's environment, finding the questions that keep coming up, turning one into a skill, or linting a skill. | A skill per database or tool; answering the question itself. | - | `tests/skill-forge.test.sh`, weekly mutations |
 | [slack-draft](skills/slack-draft/SKILL.md) | A session other than the comms session is about to send, answer, schedule or react to Slack: one the user approved there it gates and sends itself; any other goes to the comms session as a draft. | The comms session itself. | - | lint only |
 
@@ -42,7 +42,9 @@ Needs macOS or Linux with bash and `git`; Python 3.10 or newer with a TOML reade
 
 - `bash doctor.sh` runs every suite in `tests/`. CI runs it on Linux and macOS
   for each push and PR, with shellcheck and a compile of every Python file
-  under macOS's Python 3.9.
+  under macOS's Python 3.9. `.github/workflows/rerun-unstarted.yml` reruns a
+  CI run, at most twice, when every job that did not succeed was one GitHub
+  never started.
 - `tests/skill-lint.test.sh` checks every skill against skill-forge's ten
   conventions.
 - agent-run-forensics, comms-hub, pr-review and skill-forge also list mutations of their own code
@@ -52,6 +54,18 @@ Needs macOS or Linux with bash and `git`; Python 3.10 or newer with a TOML reade
   the lint is their only check.
 
 Detail: [docs/testing.md](docs/testing.md).
+
+## What a PR needs to merge
+
+Main requires four status checks, for admins too, and no approvals (read with
+`gh api repos/AdityaRon/claude-code-skills/branches/main/protection/required_status_checks -q .contexts`
+and `.../protection/enforce_admins -q .enabled`, 2026-12-18):
+`doctor.sh (ubuntu-latest)`, `doctor.sh (macos-latest)`, `shellcheck` and
+`ready-check`. The first three are CI jobs. `ready-check` is not a job: pr-review's
+`bash skills/pr-review/bin/ready-check.sh <PR> --reviewed-sha <sha> --mark` posts
+it on the head it checked, just before it marks the PR ready, and also runs the
+checkout's `pre-ready.sh` (in its `.github` folder) if there is one. Open a PR as a draft and mark
+it that way; the status never appears otherwise. Detail: [docs/testing.md](docs/testing.md).
 
 ## Check a skill of your own
 
