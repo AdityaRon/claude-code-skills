@@ -10,6 +10,9 @@ shellcheck, and compiles every Python file with Python 3.9 (macOS's
 container. Each skill's mutation list (`skills/<name>/tests/run.py --mutate`)
 runs weekly (`.github/workflows/mutations.yml`, Mondays 05:23 UTC); the comms
 panel's tests run daily (`.github/workflows/panel.yml`, 06:41 UTC).
+`.github/workflows/rerun-unstarted.yml` reruns a CI run once or twice when every
+job that did not succeed was one GitHub never started; `tests/rerun-unstarted.test.sh`
+runs its step against a stubbed `gh`.
 `skills/skill-forge/tests/live_acceptance.py` runs the acceptance checks against
 Postgres and Prometheus in Docker.
 
