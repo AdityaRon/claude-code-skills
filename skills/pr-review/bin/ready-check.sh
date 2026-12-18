@@ -239,10 +239,10 @@ log_row() {   # HEAD BASIS
 }
 # With --mark the verdict waits for the mark: a READY line beside an undone mark
 # would read as ready. gh has no mark-at-this-sha, so the head is read again.
-[[ $RC -eq 0 && $MARK -eq 1 && "$DRAFT" == true ]] || verdict
+[[ $RC -eq 0 && $MARK -eq 1 ]] || verdict
 # The status goes first, on a draft or a PR already ready, at the head read: the
 # branch requires it, so a mark without it is unmergeable, and a failed post leaves
-# the draft a draft for a rerun to retry. It names its basis.
+# the draft a draft for a rerun to retry. It names its basis. READY is said after it.
 if [[ $RC -eq 0 && $MARK -eq 1 ]]; then
   if [[ -n "$KIND" ]]; then DESC="exempt: $KIND"
   elif [[ "$BASIS" == skip:tests-docs ]]; then DESC="exempt: tests and docs only"
@@ -256,10 +256,17 @@ if [[ $RC -eq 0 && $MARK -eq 1 ]]; then
   fi
 fi
 if [[ $RC -eq 0 && $MARK -eq 1 && "$DRAFT" != true ]]; then
+  NOW=$(gh pr view "$PR" --json headRefOid --jq .headRefOid 2>&1)
+  if [[ "$NOW" != "$HEAD" ]]; then
+    echo "NOT READY: the head moved to $NOW after the status was posted (the ready-check status on ${HEAD:0:7} is not the new head: harmless, and a rerun posts one on it)"
+    exit 1
+  fi
+  verdict
   echo "already ready for review: nothing marked"
 elif [[ $RC -eq 0 && $MARK -eq 1 ]]; then
   if ! OUT=$(gh pr ready "$PR" 2>&1); then
-    echo "ready-check: gh pr ready $PR failed: $OUT"; exit 2
+    echo "ready-check: gh pr ready $PR failed: $OUT"
+    echo "the PR is still a draft; the ready-check status on ${HEAD:0:7} stands, and a rerun retries the mark"; exit 2
   fi
   NOW=$(gh pr view "$PR" --json headRefOid --jq .headRefOid 2>&1)
   if [[ "$NOW" != "$HEAD" ]]; then

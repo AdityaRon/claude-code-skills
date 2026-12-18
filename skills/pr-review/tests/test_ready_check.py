@@ -36,8 +36,10 @@ Mutations (run.py --mutate applies each and expects this file to fail):
   before-ci-not-a-draft: ready-check.sh: `if [[ $BEFORE_CI -eq 1 && "$DRAFT" == true ]]; then
     echo "no checks` => `if [[ $BEFORE_CI -eq 1 ]]; then
     echo "no checks`
-  mark-head-unread-after: ready-check.sh: `if [[ "$NOW" != "$HEAD" ]]; then` => `if false; then`
-  verdict-before-mark: ready-check.sh: `[[ $RC -eq 0 && $MARK -eq 1 && "$DRAFT" == true ]] || verdict` => `verdict`
+  mark-head-unread-after: ready-check.sh: `if [[ "$NOW" != "$HEAD" ]]; then
+    MOVED=1` => `if false; then
+    MOVED=1`
+  verdict-before-mark: ready-check.sh: `[[ $RC -eq 0 && $MARK -eq 1 ]] || verdict` => `verdict`
   left-ready-unlogged: ready-check.sh: `log_row "${ROW[@]}" ||` => `false ||`
   left-ready-before-ci-dropped: ready-check.sh: `LATE_TAG=",before-ci"; echo` => `LATE_TAG=""; echo`
   left-ready-moved-ci-unread-dropped: ready-check.sh: `$LATE_TAG,ci-unread,moved-from-` => `$LATE_TAG,moved-from-`
@@ -63,7 +65,7 @@ Mutations (run.py --mutate applies each and expects this file to fail):
         echo "$n is required`
   before-ci-late-not-said: ready-check.sh: `[[ $LATE -eq 1 ]] && LATE_NOTE=` => `[[ $LATE -eq 9 ]] && LATE_NOTE=`
   log-failure-unsaid: ready-check.sh: `LATE_NOTE="$LATE_NOTE; not logged: $LOG could not be written"` => `true`
-  mark-failure-ignored: ready-check.sh: `echo "ready-check: gh pr ready $PR failed: $OUT"; exit 2` => `true`
+  mark-failure-ignored: ready-check.sh: `a rerun retries the mark"; exit 2` => `a rerun retries the mark"`
   mark-unlogged: ready-check.sh: `>> "$LOG"; } 2>/dev/null` => `> /dev/null; } 2>/dev/null`
   kind-unchecked: ready-check.sh: `''|docs|comments|generated|pin) ;;` => `*) ;;`
   status-unposted: ready-check.sh: `    echo "status ready-check posted on ${HEAD:0:7} ($DESC)"` => `    true`
@@ -75,9 +77,16 @@ Mutations (run.py --mutate applies each and expects this file to fail):
   status-skipped-on-tests-docs: ready-check.sh: `elif [[ "$BASIS" == skip:tests-docs ]]; then DESC=` => `elif [[ "$BASIS" == skip:tests-docs ]]; then exit 0; DESC=`
   status-skipped-on-delta: ready-check.sh: `elif [[ $EXEMPT -eq 1 ]]; then DESC=` => `elif [[ $EXEMPT -eq 1 ]]; then exit 0; DESC=`
   status-after-mark: ready-check.sh: `if OUT=$(gh api "repos/{owner}/{repo}/statuses/$HEAD"` => `if OUT=$(gh api "repos/{owner}/{repo}/statuses/$HEAD" -X POST -f state=success -f context=ready-check -f description=late 2>&1) && false; then true; elif OUT=$(gh api "repos/{owner}/{repo}/statuses/$HEAD"`
+  ready-pr-head-move-unseen: ready-check.sh: `  NOW=$(gh pr view "$PR" --json headRefOid --jq .headRefOid 2>&1)
+  if [[ "$NOW" != "$HEAD" ]]; then
+    echo "NOT READY: the head moved to $NOW after` => `  NOW=$HEAD
+  if [[ "$NOW" != "$HEAD" ]]; then
+    echo "NOT READY: the head moved to $NOW after`
+  mark-refused-still-draft-unsaid: ready-check.sh: `the PR is still a draft; the ready-check status` => `the ready-check status`
   status-context-wrong: ready-check.sh: `-f context=ready-check \` => `-f context=ready \`
   status-state-wrong: ready-check.sh: `-f state=success` => `-f state=pending`
-  status-head-moved-unsaid: ready-check.sh: `is not the new head: harmless, and a rerun posts one on it)` => `)`
+  status-head-moved-unsaid: ready-check.sh: `as it was marked (the ready-check status on ${HEAD:0:7} is not the new head: harmless, and a rerun posts one on it)"` => `as it was marked"`
+  status-head-moved-unsaid-ready-pr: ready-check.sh: `after the status was posted (the ready-check status on ${HEAD:0:7} is not the new head: harmless, and a rerun posts one on it)"` => `after the status was posted"`
   pre-ready-stdin-open: ready-check.sh: `bash .github/pre-ready.sh </dev/null 2>&1` => `bash .github/pre-ready.sh 2>&1`
   pre-ready-ignored: ready-check.sh: `[[ -f "$TOP/.github/pre-ready.sh" ]]; then` => `[[ -f "$TOP/.github/none.sh" ]]; then`
   pre-ready-failure-ok: ready-check.sh: `    echo "NOT READY: .github/pre-ready.sh failed; last 15 lines:"
@@ -124,6 +133,7 @@ case "$1 $2" in
     [[ -n "${FAKE_API_FAIL:-}" ]] && { echo "HTTP 403: Resource not accessible" >&2; exit 1; }
     case "$2" in */statuses/*)
       [[ -n "${FAKE_STATUS_FAIL:-}" ]] && { echo "HTTP 422: Validation Failed" >&2; exit 1; }
+      [[ -n "${FAKE_FLIP:-}" && "${FAKE_FLIP_AT:-}" == status ]] && : > "$FAKE_LOG.flip"
       echo '{"state":"success"}'; exit 0 ;; esac
     case "$2" in */compare/*)
       [[ -n "${FAKE_COMPARE_FAIL:-}" ]] && { echo "HTTP 404: Not Found" >&2; exit 1; }
@@ -137,7 +147,7 @@ case "$1 $2" in
       echo "back to draft"; exit 0
     fi
     [[ "${FAKE_READY_RC:-0}" == 0 ]] || { echo "GraphQL: not allowed" >&2; exit "$FAKE_READY_RC"; }
-    [[ -n "${FAKE_FLIP:-}" ]] && : > "$FAKE_LOG.flip"
+    [[ -n "${FAKE_FLIP:-}" && "${FAKE_FLIP_AT:-}" != status ]] && : > "$FAKE_LOG.flip"
     echo "marked"; exit 0 ;;
   "pr checks")
     v=$FAKE_ALL; [[ " $* " == *" --required "* ]] && v=$FAKE_REQUIRED
@@ -180,7 +190,7 @@ class GhFake(unittest.TestCase):
 
     def run_it(self, *args, head=HEAD, required=None, all_=None, rc=0, protected="", rules="", head2="",
                api_fail="", branch=None, compare=None, compare_fail="", draft="true", ready_rc=0,
-               flip="", undo_rc=0, config=None, url="", cwd=None, status_fail=""):
+               flip="", undo_rc=0, config=None, url="", cwd=None, status_fail="", flip_at=""):
         for f in ("log.views", "log.flip"):
             (self.dir / f).unlink(missing_ok=True)
         names = [n for n in protected.split("\n") if n]
@@ -196,7 +206,7 @@ class GhFake(unittest.TestCase):
                "FAKE_BRANCH": json.dumps(branch), "FAKE_RULES": json.dumps(ruleset), "FAKE_HEAD2": head2,
                "FAKE_API_FAIL": api_fail, "FAKE_COMPARE": json.dumps(compare or {}),
                "FAKE_COMPARE_FAIL": compare_fail, "FAKE_DRAFT": draft, "FAKE_READY_RC": str(ready_rc),
-               "FAKE_FLIP": flip, "FAKE_UNDO_RC": str(undo_rc), "FAKE_URL": url, "FAKE_STATUS_FAIL": status_fail, "CLAUDE_CONFIG_DIR": str(config or self.dir)}
+               "FAKE_FLIP": flip, "FAKE_UNDO_RC": str(undo_rc), "FAKE_URL": url, "FAKE_STATUS_FAIL": status_fail, "FAKE_FLIP_AT": flip_at, "CLAUDE_CONFIG_DIR": str(config or self.dir)}
         p = subprocess.run(["bash", str(SCRIPT), "17", *args], capture_output=True, text=True, env=env, timeout=30,
                            input="from the caller\n",
                            cwd=cwd or self.dir)
@@ -633,6 +643,33 @@ class Status(GhFake):
                 self.assertEqual(len(self.posted()), 1, (want, draft, out))
                 self.assertIn(f"/statuses/{HEAD} ", self.posted()[0])
                 self.assertEqual(self.description(), want)
+
+    def test_a_failed_post_on_a_ready_pr_says_no_ready(self):
+        rc, out = self.run_it("--mark", "--reviewed-sha", HEAD, draft="false", status_fail="1")
+        self.assertEqual(rc, 2, out)
+        self.assertIn("WARNING: could not post", out)
+        self.assertFalse([ln for ln in out.splitlines() if ln.startswith("READY")], out)
+
+    def test_a_ready_pr_says_ready_after_the_post(self):
+        rc, out = self.run_it("--mark", "--reviewed-sha", HEAD, draft="false")
+        self.assertEqual(rc, 0, out)
+        self.assertLess(out.index("status ready-check posted"), out.index("\nREADY"))
+
+    def test_a_mark_gh_refuses_after_the_post_says_still_a_draft(self):
+        rc, out = self.run_it("--mark", "--reviewed-sha", HEAD, ready_rc=1)
+        self.assertEqual(rc, 2, out)
+        self.assertEqual(len(self.posted()), 1)
+        self.assertIn(f"/statuses/{HEAD} ", self.posted()[0])
+        self.assertIn("the PR is still a draft", out)
+        self.assertIn("a rerun retries the mark", out)
+        self.assertFalse([ln for ln in out.splitlines() if ln.startswith("READY")], out)
+
+    def test_a_push_after_the_post_on_a_ready_pr_says_the_old_status_is_harmless(self):
+        rc, out = self.run_it("--mark", "--reviewed-sha", HEAD, draft="false", flip="d" * 40, flip_at="status")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("the head moved to " + "d" * 40 + " after the status was posted", out)
+        self.assertIn("is not the new head: harmless", out)
+        self.assertFalse([ln for ln in out.splitlines() if ln.startswith("READY")], out)
 
     def test_a_push_as_it_marks_says_the_old_status_is_harmless(self):
         rc, out = self.run_it("--mark", "--reviewed-sha", HEAD, flip="d" * 40)
