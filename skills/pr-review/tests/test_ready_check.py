@@ -30,7 +30,7 @@ Mutations (run.py --mutate applies each and expects this file to fail):
   mark-without-review: ready-check.sh: `delegate a review, then pass --reviewed-sha"
     RC=1` => `delegate a review"
     BASIS=skip:none`
-  mark-past-not-ready: ready-check.sh: `if [[ $RC -eq 0 && $MARK -eq 1 ]]; then` => `if [[ $MARK -eq 1 ]]; then`
+  mark-past-not-ready: ready-check.sh: `elif [[ $RC -eq 0 && $MARK -eq 1 ]]; then` => `elif [[ $MARK -eq 1 ]]; then`
   whole-diverged-dropped: ready-check.sh: `($whole and .status == "diverged")` => `false`
   delta-reads-diverged: ready-check.sh: `jq -r --argjson whole false` => `jq -r --argjson whole true`
   before-ci-not-a-draft: ready-check.sh: `if [[ $BEFORE_CI -eq 1 && "$DRAFT" == true ]]; then
@@ -66,13 +66,19 @@ Mutations (run.py --mutate applies each and expects this file to fail):
   mark-failure-ignored: ready-check.sh: `echo "ready-check: gh pr ready $PR failed: $OUT"; exit 2` => `true`
   mark-unlogged: ready-check.sh: `>> "$LOG"; } 2>/dev/null` => `> /dev/null; } 2>/dev/null`
   kind-unchecked: ready-check.sh: `''|docs|comments|generated|pin) ;;` => `*) ;;`
-  status-unposted: ready-check.sh: `      echo "status ready-check posted on ${HEAD:0:7}"` => `      true`
-  status-failure-ignored: ready-check.sh: `could not post the ready-check status on $HEAD: $OUT"; exit 2` => `could not post the ready-check status on $HEAD: $OUT"`
-  status-on-exempt-delta: ready-check.sh: `if [[ -n "$SHA" && $EXEMPT -eq 0 ]]; then
-    if OUT=$(gh api` => `if [[ $MARK -eq 1 ]]; then
-    if OUT=$(gh api`
+  status-unposted: ready-check.sh: `    echo "status ready-check posted on ${HEAD:0:7} ($DESC)"` => `    true`
+  status-failure-ignored: ready-check.sh: `so nothing was marked: $OUT"; exit 2` => `so nothing was marked: $OUT"`
+  status-skipped-on-ready-pr: ready-check.sh: `if [[ $RC -eq 0 && $MARK -eq 1 ]]; then
+  if [[ -n "$KIND" ]]` => `if [[ $RC -eq 0 && $MARK -eq 1 && "$DRAFT" == true ]]; then
+  if [[ -n "$KIND" ]]`
+  status-skipped-on-skip-kind: ready-check.sh: `if [[ -n "$KIND" ]]; then DESC=` => `if [[ -n "$KIND" ]]; then exit 0; DESC=`
+  status-skipped-on-tests-docs: ready-check.sh: `elif [[ "$BASIS" == skip:tests-docs ]]; then DESC=` => `elif [[ "$BASIS" == skip:tests-docs ]]; then exit 0; DESC=`
+  status-skipped-on-delta: ready-check.sh: `elif [[ $EXEMPT -eq 1 ]]; then DESC=` => `elif [[ $EXEMPT -eq 1 ]]; then exit 0; DESC=`
+  status-after-mark: ready-check.sh: `if OUT=$(gh api "repos/{owner}/{repo}/statuses/$HEAD"` => `if OUT=$(gh api "repos/{owner}/{repo}/statuses/$HEAD" -X POST -f state=success -f context=ready-check -f description=late 2>&1) && false; then true; elif OUT=$(gh api "repos/{owner}/{repo}/statuses/$HEAD"`
   status-context-wrong: ready-check.sh: `-f context=ready-check \` => `-f context=ready \`
   status-state-wrong: ready-check.sh: `-f state=success` => `-f state=pending`
+  status-head-moved-unsaid: ready-check.sh: `is not the new head: harmless, and a rerun posts one on it)` => `)`
+  pre-ready-stdin-open: ready-check.sh: `bash .github/pre-ready.sh </dev/null 2>&1` => `bash .github/pre-ready.sh 2>&1`
   pre-ready-ignored: ready-check.sh: `[[ -f "$TOP/.github/pre-ready.sh" ]]; then` => `[[ -f "$TOP/.github/none.sh" ]]; then`
   pre-ready-failure-ok: ready-check.sh: `    echo "NOT READY: .github/pre-ready.sh failed; last 15 lines:"
     printf '%s\n' "$PRE" | tail -n 15
@@ -192,6 +198,7 @@ class GhFake(unittest.TestCase):
                "FAKE_COMPARE_FAIL": compare_fail, "FAKE_DRAFT": draft, "FAKE_READY_RC": str(ready_rc),
                "FAKE_FLIP": flip, "FAKE_UNDO_RC": str(undo_rc), "FAKE_URL": url, "FAKE_STATUS_FAIL": status_fail, "CLAUDE_CONFIG_DIR": str(config or self.dir)}
         p = subprocess.run(["bash", str(SCRIPT), "17", *args], capture_output=True, text=True, env=env, timeout=30,
+                           input="from the caller\n",
                            cwd=cwd or self.dir)
         return p.returncode, p.stdout + p.stderr
 
@@ -574,6 +581,12 @@ class Status(GhFake):
     def posted(self):
         return [c for c in self.log.read_text().splitlines() if c.startswith("api repos/{owner}/{repo}/statuses/")]
 
+    def marked(self):
+        return any(c.startswith("pr ready 17") and "--undo" not in c for c in self.log.read_text().splitlines())
+
+    def description(self):
+        return self.posted()[0].split("-f description=", 1)[1].rsplit(" GH_REPO=", 1)[0]
+
     def test_a_mark_at_the_reviewed_head_posts_the_status(self):
         rc, out = self.run_it("--mark", "--reviewed-sha", HEAD, "--repo", "acme/app")
         self.assertEqual(rc, 0, out)
@@ -587,6 +600,44 @@ class Status(GhFake):
         self.assertEqual(rc, 2, out)
         self.assertIn("WARNING: could not post the ready-check status", out)
         self.assertIn("HTTP 422", out)
+        self.assertFalse(self.marked(), "a failed post leaves the draft a draft, for a rerun to retry")
+
+    def test_the_status_is_posted_before_the_mark(self):
+        rc, out = self.run_it("--mark", "--reviewed-sha", HEAD)
+        self.assertEqual(rc, 0, out)
+        cmds = self.log.read_text().splitlines()
+        at = lambda pre: next(i for i, c in enumerate(cmds) if c.startswith(pre) and "--undo" not in c)
+        self.assertLess(at("api repos/{owner}/{repo}/statuses/"), at("pr ready 17"))
+
+    def test_a_pr_already_ready_gets_the_status_at_the_reviewed_head(self):
+        rc, out = self.run_it("--mark", "--reviewed-sha", HEAD, draft="false")
+        self.assertEqual((rc, len(self.posted()), self.marked()), (0, 1, False), out)
+        self.assertIn("already ready for review: nothing marked", out)
+        self.assertEqual(self.description(), f"reviewed {HEAD[:7]}")
+        self.log.write_text("")
+        rc, out = self.run_it("--mark", "--reviewed-sha", "b" * 40, draft="false")
+        self.assertEqual((rc, self.posted()), (1, []), "not the reviewed head: no status")
+
+    def test_the_exempt_paths_post_and_name_their_basis(self):
+        cases = {
+            f"exempt: tests-only delta after {'b' * 7}": ("--reviewed-sha", "b" * 40, delta("tests/test_x.py")),
+            "exempt: pin": ("--skip-kind", "pin", delta("config/skills.pin")),
+            "exempt: tests and docs only": (None, None, delta(("tests/test_x.py", "added"))),
+        }
+        for want, (flag, val, cmp) in cases.items():
+            for draft in ("true", "false"):
+                self.log.write_text("")
+                args = ["--mark"] + ([flag, val] if flag else [])
+                rc, out = self.run_it(*args, compare=cmp, draft=draft)
+                self.assertEqual(rc, 0, (want, out))
+                self.assertEqual(len(self.posted()), 1, (want, draft, out))
+                self.assertIn(f"/statuses/{HEAD} ", self.posted()[0])
+                self.assertEqual(self.description(), want)
+
+    def test_a_push_as_it_marks_says_the_old_status_is_harmless(self):
+        rc, out = self.run_it("--mark", "--reviewed-sha", HEAD, flip="d" * 40)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("is not the new head: harmless", out)
 
     def test_not_ready_posts_no_status(self):
         rc, out = self.run_it("--mark", "--reviewed-sha", HEAD, required=checks(("ci", "fail")))
@@ -597,13 +648,6 @@ class Status(GhFake):
     def test_without_mark_no_status_is_posted(self):
         rc, out = self.run_it("--reviewed-sha", HEAD)
         self.assertEqual((rc, self.posted()), (0, []), out)
-
-    def test_a_pr_already_ready_or_marked_past_the_review_posts_none(self):
-        rc, out = self.run_it("--mark", "--reviewed-sha", HEAD, draft="false")
-        self.assertEqual((rc, self.posted()), (0, []), out)
-        rc, out = self.run_it("--mark", "--reviewed-sha", "b" * 40, compare=delta("tests/test_x.py"))
-        self.assertEqual((rc, self.posted()), (0, []), out)
-        self.assertIn("MARKED READY", out)
 
 
 class PreReady(GhFake):
@@ -665,6 +709,12 @@ class PreReady(GhFake):
         rc, out = self.run_it("--reviewed-sha", sha, head=sha, cwd=d, required=checks(("ci", "fail")))
         self.assertEqual(rc, 1, out)
         self.assertFalse((d / "ran.txt").exists())
+
+    def test_the_script_reads_no_stdin(self):
+        d, sha = self.repo('cat > got.txt\n')
+        rc, out = self.run_it("--reviewed-sha", sha, head=sha, cwd=d)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual((d / "got.txt").read_text(), "")
 
     def test_a_failing_script_stops_the_mark_and_the_status(self):
         d, sha = self.repo("exit 1\n")

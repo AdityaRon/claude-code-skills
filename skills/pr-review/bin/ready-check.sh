@@ -12,11 +12,13 @@
 # reported yet; 2 a usage or gh error, a mark gh could not take back, or a
 # status that could not be posted.
 # A checkout with .github/pre-ready.sh must be at the PR head and pass it (run
-# with bash from its top level) before READY. --mark at the reviewed head also
-# posts a `ready-check` commit status there.
+# with bash from its top level, stdin from /dev/null, no timeout: this Mac has
+# none) before READY. Every READY --mark, on a draft or a PR already ready,
+# posts a `ready-check` commit status on the head it read, before `gh pr ready`:
+# a failed post leaves the draft unmarked, and a rerun retries.
 set -u
 
-usage() { sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; }
 
 PR="" SHA="" MARK=0 KIND="" BEFORE_CI=0
 SHORT_SHA='^[0-9a-f]{7,64}$' FULL_SHA='^[0-9a-f]{40,64}$'
@@ -220,7 +222,7 @@ if [[ $RC -eq 0 ]] && TOP=$(git rev-parse --show-toplevel 2>/dev/null) && [[ -f 
   if [[ "$CO" != "$HEAD" ]]; then
     echo "NOT READY: the checkout is at $CO, not the head $HEAD: check out the head, then run it again"
     RC=1
-  elif PRE=$(cd "$TOP" && bash .github/pre-ready.sh 2>&1); then
+  elif PRE=$(cd "$TOP" && bash .github/pre-ready.sh </dev/null 2>&1); then
     echo "pre-ready: .github/pre-ready.sh passed"
   else
     echo "NOT READY: .github/pre-ready.sh failed; last 15 lines:"
@@ -238,6 +240,21 @@ log_row() {   # HEAD BASIS
 # With --mark the verdict waits for the mark: a READY line beside an undone mark
 # would read as ready. gh has no mark-at-this-sha, so the head is read again.
 [[ $RC -eq 0 && $MARK -eq 1 && "$DRAFT" == true ]] || verdict
+# The status goes first, on a draft or a PR already ready, at the head read: the
+# branch requires it, so a mark without it is unmergeable, and a failed post leaves
+# the draft a draft for a rerun to retry. It names its basis.
+if [[ $RC -eq 0 && $MARK -eq 1 ]]; then
+  if [[ -n "$KIND" ]]; then DESC="exempt: $KIND"
+  elif [[ "$BASIS" == skip:tests-docs ]]; then DESC="exempt: tests and docs only"
+  elif [[ $EXEMPT -eq 1 ]]; then DESC="exempt: tests-only delta after ${SHA:0:7}"
+  else DESC="reviewed ${HEAD:0:7}"; fi
+  if OUT=$(gh api "repos/{owner}/{repo}/statuses/$HEAD" -X POST -f state=success -f context=ready-check \
+      -f description="$DESC" 2>&1); then
+    echo "status ready-check posted on ${HEAD:0:7} ($DESC)"
+  else
+    echo "ready-check: WARNING: could not post the ready-check status on $HEAD, so nothing was marked: $OUT"; exit 2
+  fi
+fi
 if [[ $RC -eq 0 && $MARK -eq 1 && "$DRAFT" != true ]]; then
   echo "already ready for review: nothing marked"
 elif [[ $RC -eq 0 && $MARK -eq 1 ]]; then
@@ -250,7 +267,7 @@ elif [[ $RC -eq 0 && $MARK -eq 1 ]]; then
     if ! [[ "$NOW" =~ $FULL_SHA ]]; then
       echo "ready-check: could not read the head after the mark ($NOW)"; MOVED=0
     else
-      echo "NOT READY: the head moved to $NOW as it was marked"
+      echo "NOT READY: the head moved to $NOW as it was marked (the ready-check status on ${HEAD:0:7} is not the new head: harmless, and a rerun posts one on it)"
     fi
     if OUT=$(gh pr ready "$PR" --undo 2>&1); then
       echo "back to draft: run it again"; [[ $MOVED -eq 1 ]] && exit 1; exit 2
@@ -273,14 +290,5 @@ elif [[ $RC -eq 0 && $MARK -eq 1 ]]; then
     LATE_NOTE="$LATE_NOTE; not logged: $LOG could not be written"
   fi
   echo "MARKED READY ($BASIS$LATE_NOTE)"
-  # A status on the reviewed head, for a branch rule to require: a push leaves it on the old commit.
-  if [[ -n "$SHA" && $EXEMPT -eq 0 ]]; then
-    if OUT=$(gh api "repos/{owner}/{repo}/statuses/$HEAD" -X POST -f state=success -f context=ready-check \
-        -f description="reviewed ${HEAD:0:7}" 2>&1); then
-      echo "status ready-check posted on ${HEAD:0:7}"
-    else
-      echo "ready-check: WARNING: could not post the ready-check status on $HEAD: $OUT"; exit 2
-    fi
-  fi
 fi
 exit "$RC"
