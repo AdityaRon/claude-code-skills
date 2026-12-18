@@ -129,8 +129,8 @@ spec multi '{"prs":[
 
 # Passing lines that mention an error, then a real failure unique to each PR.
 spec passing '{"prs":[
- {"n":1,"jobs":[{"id":201,"kind":"failed","log":"  OK: raises KeyError on bad input\ntest_x (KeyError) ... ok\n  OK: no FAIL: here\n  FAIL: real one  d"}]},
- {"n":2,"jobs":[{"id":202,"kind":"failed","log":"  OK: raises KeyError on bad input\ntest_x (KeyError) ... ok\n  OK: no FAIL: here\n  FAIL: real two  d"}]}]}'
+ {"n":1,"jobs":[{"id":201,"kind":"failed","log":"  OK: raises KeyError on bad input\ntest_x (KeyError) ... ok\n  OK: no FAIL: here\n  OK: SC2086 is flagged\n  FAIL: real one  d"}]},
+ {"n":2,"jobs":[{"id":202,"kind":"failed","log":"  OK: raises KeyError on bad input\ntest_x (KeyError) ... ok\n  OK: no FAIL: here\n  OK: SC2086 is flagged\n  FAIL: real two  d"}]}]}'
 
 # The anchored formats: pytest FAILED, a traceback's last line.
 spec formats '{"prs":[
@@ -207,7 +207,7 @@ cases() {
   grep -q 'FAIL: second again' <<<"$OUT" && grep -q 'PRs: #1, #2$' <<<"$OUT" && ! grep -q 'first only here' <<<"$OUT" \
     || echo "multi: the second failing test of a job is not counted: $OUT"
   run "$s" passing
-  [[ $RC -eq 1 ]] && ! grep -q 'KeyError\|no FAIL' <<<"$OUT" || echo "passing: a passing line made a signature (exit $RC): $OUT"
+  [[ $RC -eq 1 ]] && ! grep -q 'KeyError\|no FAIL\|SC2086' <<<"$OUT" || echo "passing: a passing line made a signature (exit $RC): $OUT"
   run "$s" formats
   grep -q '^[12]\. KeyError: x ' <<<"$OUT" && grep -q 'FAILED tests/a.py::t - KeyError' <<<"$OUT" \
     || echo "formats: a pytest FAILED line or a traceback's exception line is not a signature: $OUT"
@@ -249,6 +249,7 @@ mut "failed reads not recorded" readfail 's/^            self.failures.append(.*
 mut "retried runs not read" retry 's/            or (r.get("run_attempt") or 1) > 1\]/            or False]/'
 mut "first line only per job" multi 's/^        if sig not in out:/        if out:\n            break\n        if sig not in out:/'
 mut "FAIL anchor removed" passing 's/^FAIL_LINE = re.compile(r"^  FAIL: /FAIL_LINE = re.compile(r".*FAIL: /'
+mut "shellcheck anchor removed" passing 's/^SC_LINE = re.compile(.*/SC_LINE = re.compile(r"\\bSC\\d{4}\\b")/'
 mut "Error anchor removed" passing 's/^PY_LINE = re.compile(.*/PY_LINE = re.compile(r"\\bFAILED\\b|\\b[A-Za-z_.]*[a-z]Error\\b")/; s/PY_LINE.match(line)/PY_LINE.search(line)/'
 mut "branch not encoded" branch 's/urllib.parse.quote(pr\["headRefName"\], safe="")/pr["headRefName"]/'
 mut "stderr back on a pipe" bigerr 's/stdout=subprocess.PIPE, stderr=errf)/stdout=subprocess.PIPE, stderr=subprocess.PIPE)/'

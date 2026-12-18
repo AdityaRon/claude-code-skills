@@ -45,7 +45,7 @@ LINE_STAMP = re.compile(r"^" + STAMP.pattern + r" ?")
 CLOCK = re.compile(r"\b\d\d:\d\d:\d\d(?:\.\d+)?\b")
 TMP_PATH = re.compile(r"(?:/[\w.@+-]+)*/_temp(?:/\S*)?|/tmp/\S*|/private/tmp/\S*|/var/folders/\S*")
 BARE_NUMBER = re.compile(r"(?<![\w.-])\d+(?![\w.-])")
-SC_LINE = re.compile(r"\bSC\d{4}\b")
+SC_LINE = re.compile(r"\^-+ SC\d{4} \(|\[SC\d{4}\]")  # shellcheck's tty and gcc formats, not a line naming a code
 FAIL_LINE = re.compile(r"^  FAIL: (.+)")  # tests/lib.sh fail(): two leading spaces
 PY_LINE = re.compile(r"^FAILED \S|^[\w.]*(?:Error|Exception): ")  # pytest summary; a traceback's last line
 
