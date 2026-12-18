@@ -12,6 +12,6 @@ skills/                  ← memory-audit/, memory-archive/, harness-checkup/, p
   skill-forge/           ← SKILL.md, config.example.toml, bin/, templates/ (installed to ~/.local/share),
                            tests/, forge.toml (not installed)
 tests/                   ← install, repo-layout, and the skills' suites: agent-run-forensics, comms-hub,
-                           comms-hub-prereqs, pr-review, skill-forge, skill-lint and harness-checkup;
-                           lib.sh is their shared pass/fail
+                           comms-hub-prereqs, pr-review, skill-forge, skill-lint and harness-checkup,
+                           and rerun-unstarted (the CI-rerun workflow's rules); lib.sh is their shared pass/fail
 ```
