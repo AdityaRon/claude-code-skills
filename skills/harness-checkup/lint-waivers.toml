@@ -1,0 +1,8 @@
+# skill_lint waivers (skills/skill-forge/bin/skill_lint.py). The lint fails a
+# waiver with no reason, or one whose check passes.
+
+[C6]
+reason = "bin/repeat-failures.py prints the sweep's findings for the session to relay: signatures with their job names, PR numbers and a run URL, a count of unstarted jobs, and what it read, each line self-describing. The session reads them once and writes its own proposal; nothing is pasted elsewhere as an answer, so a provenance header would only sit between the session and the output."
+
+[C7]
+reason = "bin/repeat-failures.py prints a failure signature (one normalised line of a public CI log: a FAIL name, a shellcheck line, or a Python error line, with timestamps, temp paths and numbers removed), job names, PR numbers, run URLs on github.com, counts, and gh's own error text for a read that failed. It reads no data store and no secrets; the CI logs of the two repos it reads are public, and a line it prints is one the run already published."
