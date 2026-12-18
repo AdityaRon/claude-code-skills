@@ -30,14 +30,16 @@ Mutations (run.py --mutate applies each and expects this file to fail):
   mark-without-review: ready-check.sh: `delegate a review, then pass --reviewed-sha"
     RC=1` => `delegate a review"
     BASIS=skip:none`
-  mark-past-not-ready: ready-check.sh: `if [[ $RC -eq 0 && $MARK -eq 1 ]]; then` => `if [[ $MARK -eq 1 ]]; then`
+  mark-past-not-ready: ready-check.sh: `elif [[ $RC -eq 0 && $MARK -eq 1 ]]; then` => `elif [[ $MARK -eq 1 ]]; then`
   whole-diverged-dropped: ready-check.sh: `($whole and .status == "diverged")` => `false`
   delta-reads-diverged: ready-check.sh: `jq -r --argjson whole false` => `jq -r --argjson whole true`
   before-ci-not-a-draft: ready-check.sh: `if [[ $BEFORE_CI -eq 1 && "$DRAFT" == true ]]; then
     echo "no checks` => `if [[ $BEFORE_CI -eq 1 ]]; then
     echo "no checks`
-  mark-head-unread-after: ready-check.sh: `if [[ "$NOW" != "$HEAD" ]]; then` => `if false; then`
-  verdict-before-mark: ready-check.sh: `[[ $RC -eq 0 && $MARK -eq 1 && "$DRAFT" == true ]] || verdict` => `verdict`
+  mark-head-unread-after: ready-check.sh: `if [[ "$NOW" != "$HEAD" ]]; then
+    MOVED=1` => `if false; then
+    MOVED=1`
+  verdict-before-mark: ready-check.sh: `[[ $RC -eq 0 && $MARK -eq 1 ]] || verdict` => `verdict`
   left-ready-unlogged: ready-check.sh: `log_row "${ROW[@]}" ||` => `false ||`
   left-ready-before-ci-dropped: ready-check.sh: `LATE_TAG=",before-ci"; echo` => `LATE_TAG=""; echo`
   left-ready-moved-ci-unread-dropped: ready-check.sh: `$LATE_TAG,ci-unread,moved-from-` => `$LATE_TAG,moved-from-`
@@ -46,7 +48,12 @@ Mutations (run.py --mutate applies each and expects this file to fail):
   left-ready-moved-from-the-review: ready-check.sh: `moved-from-${HEAD:0:12}` => `moved-from-${SHA:0:12}`
   left-ready-unread-head-logged-as-read: ready-check.sh: `else ROW=("$HEAD" "unread:` => `else ROW=("$NOW" "unread:`
   log-url-unchecked: ready-check.sh: `[[ "$url" =~ ^https://[^[:space:]]+$ ]] || url=$PR` => `true`
-  head-after-mark-unchecked: ready-check.sh: `if ! [[ "$NOW" =~ $FULL_SHA ]]; then` => `if false; then`
+  head-after-mark-unchecked: ready-check.sh: `if ! [[ "$NOW" =~ $FULL_SHA ]]; then
+      echo "ready-check: could not read the head after the mark` => `if false; then
+      echo "ready-check: could not read the head after the mark`
+  ready-pr-head-read-unchecked: ready-check.sh: `if ! [[ "$NOW" =~ $FULL_SHA ]]; then
+    echo "ready-check: could not read the head after the status was posted` => `if false; then
+    echo "ready-check: could not read the head after the status was posted`
   mark-not-undone: ready-check.sh: `if OUT=$(gh pr ready "$PR" --undo 2>&1); then` => `if true; then`
   already-ready-marked: ready-check.sh: `if [[ $RC -eq 0 && $MARK -eq 1 && "$DRAFT" != true ]]; then` => `if false; then`
   before-ci-empty-list-unsaid: ready-check.sh: `NOCHECKS=1 LATE=1; return` => `NOCHECKS=1; return`
@@ -63,9 +70,39 @@ Mutations (run.py --mutate applies each and expects this file to fail):
         echo "$n is required`
   before-ci-late-not-said: ready-check.sh: `[[ $LATE -eq 1 ]] && LATE_NOTE=` => `[[ $LATE -eq 9 ]] && LATE_NOTE=`
   log-failure-unsaid: ready-check.sh: `LATE_NOTE="$LATE_NOTE; not logged: $LOG could not be written"` => `true`
-  mark-failure-ignored: ready-check.sh: `echo "ready-check: gh pr ready $PR failed: $OUT"; exit 2` => `true`
+  mark-failure-ignored: ready-check.sh: `a rerun retries the mark"; exit 2` => `a rerun retries the mark"`
   mark-unlogged: ready-check.sh: `>> "$LOG"; } 2>/dev/null` => `> /dev/null; } 2>/dev/null`
   kind-unchecked: ready-check.sh: `''|docs|comments|generated|pin) ;;` => `*) ;;`
+  status-unposted: ready-check.sh: `    echo "status ready-check posted on ${HEAD:0:7} ($DESC)"` => `    true`
+  status-failure-ignored: ready-check.sh: `so nothing was marked: $OUT"; exit 2` => `so nothing was marked: $OUT"`
+  status-skipped-on-ready-pr: ready-check.sh: `if [[ $RC -eq 0 && $MARK -eq 1 ]]; then
+  if [[ -n "$KIND" ]]` => `if [[ $RC -eq 0 && $MARK -eq 1 && "$DRAFT" == true ]]; then
+  if [[ -n "$KIND" ]]`
+  status-skipped-on-skip-kind: ready-check.sh: `if [[ -n "$KIND" ]]; then DESC=` => `if [[ -n "$KIND" ]]; then exit 0; DESC=`
+  status-skipped-on-tests-docs: ready-check.sh: `elif [[ "$BASIS" == skip:tests-docs ]]; then DESC=` => `elif [[ "$BASIS" == skip:tests-docs ]]; then exit 0; DESC=`
+  status-skipped-on-delta: ready-check.sh: `elif [[ $EXEMPT -eq 1 ]]; then DESC=` => `elif [[ $EXEMPT -eq 1 ]]; then exit 0; DESC=`
+  status-after-mark: ready-check.sh: `if OUT=$(gh api "repos/{owner}/{repo}/statuses/$HEAD"` => `if OUT=$(gh api "repos/{owner}/{repo}/statuses/$HEAD" -X POST -f state=success -f context=ready-check -f description=late 2>&1) && false; then true; elif OUT=$(gh api "repos/{owner}/{repo}/statuses/$HEAD"`
+  ready-pr-head-move-unseen: ready-check.sh: `  NOW=$(gh pr view "$PR" --json headRefOid --jq .headRefOid 2>&1)
+  if ! [[ "$NOW" =~ $FULL_SHA ]]; then
+    echo "ready-check: could not read the head after the status was posted` => `  NOW=$HEAD
+  if ! [[ "$NOW" =~ $FULL_SHA ]]; then
+    echo "ready-check: could not read the head after the status was posted`
+  mark-refused-still-draft-unsaid: ready-check.sh: `the PR is still a draft; the ready-check status` => `the ready-check status`
+  status-context-wrong: ready-check.sh: `-f context=ready-check \` => `-f context=ready \`
+  status-state-wrong: ready-check.sh: `-f state=success` => `-f state=pending`
+  own-status-counted-missing: ready-check.sh: `[[ "$n" == ready-check ]] && continue` => `true`
+  status-head-moved-unsaid: ready-check.sh: `as it was marked (the ready-check status on ${HEAD:0:7} is not the new head: harmless, and a rerun posts one on it)"` => `as it was marked"`
+  status-head-moved-unsaid-ready-pr: ready-check.sh: `after the status was posted (the ready-check status on ${HEAD:0:7} is not the new head: harmless, and a rerun posts one on it)"` => `after the status was posted"`
+  pre-ready-stdin-open: ready-check.sh: `bash .github/pre-ready.sh </dev/null 2>&1` => `bash .github/pre-ready.sh 2>&1`
+  pre-ready-ignored: ready-check.sh: `[[ -f "$TOP/.github/pre-ready.sh" ]]; then` => `[[ -f "$TOP/.github/none.sh" ]]; then`
+  pre-ready-failure-ok: ready-check.sh: `    echo "NOT READY: .github/pre-ready.sh failed; last 15 lines:"
+    printf '%s\n' "$PRE" | tail -n 15
+    RC=1` => `    echo "NOT READY: .github/pre-ready.sh failed; last 15 lines:"
+    printf '%s\n' "$PRE" | tail -n 15`
+  pre-ready-tail-15: ready-check.sh: `tail -n 15` => `tail -n 3`
+  pre-ready-any-checkout: ready-check.sh: `if [[ "$CO" != "$HEAD" ]]; then` => `if false; then`
+  pre-ready-before-checks: ready-check.sh: `if [[ $RC -eq 0 ]] && TOP=` => `if TOP=`
+  pre-ready-from-cwd: ready-check.sh: `(cd "$TOP" && bash` => `(bash`
 """
 from __future__ import annotations
 
@@ -100,6 +137,10 @@ case "$1 $2" in
     echo headRefOid >> "$FAKE_LOG.views" ;;
   "api repos/{owner}/{repo}/"*)
     [[ -n "${FAKE_API_FAIL:-}" ]] && { echo "HTTP 403: Resource not accessible" >&2; exit 1; }
+    case "$2" in */statuses/*)
+      [[ -n "${FAKE_STATUS_FAIL:-}" ]] && { echo "HTTP 422: Validation Failed" >&2; exit 1; }
+      [[ -n "${FAKE_FLIP:-}" && "${FAKE_FLIP_AT:-}" == status ]] && : > "$FAKE_LOG.flip"
+      echo '{"state":"success"}'; exit 0 ;; esac
     case "$2" in */compare/*)
       [[ -n "${FAKE_COMPARE_FAIL:-}" ]] && { echo "HTTP 404: Not Found" >&2; exit 1; }
       printf '%s\n' "$FAKE_COMPARE"; exit 0 ;; esac
@@ -112,7 +153,7 @@ case "$1 $2" in
       echo "back to draft"; exit 0
     fi
     [[ "${FAKE_READY_RC:-0}" == 0 ]] || { echo "GraphQL: not allowed" >&2; exit "$FAKE_READY_RC"; }
-    [[ -n "${FAKE_FLIP:-}" ]] && : > "$FAKE_LOG.flip"
+    [[ -n "${FAKE_FLIP:-}" && "${FAKE_FLIP_AT:-}" != status ]] && : > "$FAKE_LOG.flip"
     echo "marked"; exit 0 ;;
   "pr checks")
     v=$FAKE_ALL; [[ " $* " == *" --required "* ]] && v=$FAKE_REQUIRED
@@ -155,7 +196,7 @@ class GhFake(unittest.TestCase):
 
     def run_it(self, *args, head=HEAD, required=None, all_=None, rc=0, protected="", rules="", head2="",
                api_fail="", branch=None, compare=None, compare_fail="", draft="true", ready_rc=0,
-               flip="", undo_rc=0, config=None, url=""):
+               flip="", undo_rc=0, config=None, url="", cwd=None, status_fail="", flip_at=""):
         for f in ("log.views", "log.flip"):
             (self.dir / f).unlink(missing_ok=True)
         names = [n for n in protected.split("\n") if n]
@@ -171,8 +212,10 @@ class GhFake(unittest.TestCase):
                "FAKE_BRANCH": json.dumps(branch), "FAKE_RULES": json.dumps(ruleset), "FAKE_HEAD2": head2,
                "FAKE_API_FAIL": api_fail, "FAKE_COMPARE": json.dumps(compare or {}),
                "FAKE_COMPARE_FAIL": compare_fail, "FAKE_DRAFT": draft, "FAKE_READY_RC": str(ready_rc),
-               "FAKE_FLIP": flip, "FAKE_UNDO_RC": str(undo_rc), "FAKE_URL": url, "CLAUDE_CONFIG_DIR": str(config or self.dir)}
-        p = subprocess.run(["bash", str(SCRIPT), "17", *args], capture_output=True, text=True, env=env, timeout=30)
+               "FAKE_FLIP": flip, "FAKE_UNDO_RC": str(undo_rc), "FAKE_URL": url, "FAKE_STATUS_FAIL": status_fail, "FAKE_FLIP_AT": flip_at, "CLAUDE_CONFIG_DIR": str(config or self.dir)}
+        p = subprocess.run(["bash", str(SCRIPT), "17", *args], capture_output=True, text=True, env=env, timeout=30,
+                           input="from the caller\n",
+                           cwd=cwd or self.dir)
         return p.returncode, p.stdout + p.stderr
 
 
@@ -545,6 +588,203 @@ class Mark(GhFake):
         self.assertEqual(rc, 0, out)
         self.assertFalse(self.marked(), out)
         self.assertEqual(self.ready_log(), [])
+
+
+class Status(GhFake):
+    """--mark at the reviewed head posts a ready-check commit status there, for
+    a branch rule to require: a later push leaves it on the old commit."""
+
+    def posted(self):
+        return [c for c in self.log.read_text().splitlines() if c.startswith("api repos/{owner}/{repo}/statuses/")]
+
+    def marked(self):
+        return any(c.startswith("pr ready 17") and "--undo" not in c for c in self.log.read_text().splitlines())
+
+    def description(self):
+        return self.posted()[0].split("-f description=", 1)[1].rsplit(" GH_REPO=", 1)[0]
+
+    def test_a_branch_that_requires_ready_check_itself_still_marks_and_posts(self):
+        # Both repos' rules require the status this script posts; it cannot have reported yet.
+        rc, out = self.run_it("--mark", "--reviewed-sha", HEAD, required=checks(("build", "pass")),
+                              protected="build\nready-check")
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("ready-check is required and has not reported", out)
+        self.assertEqual(len(self.posted()), 1, out)
+        self.assertTrue(self.marked(), out)
+        rc, out = self.run_it("--mark", "--reviewed-sha", HEAD, required=checks(("build", "pass")),
+                              protected="build\nready-check\ne2e")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("NOT READY: e2e is required and has not reported on this head", out)
+
+    def test_a_mark_at_the_reviewed_head_posts_the_status(self):
+        rc, out = self.run_it("--mark", "--reviewed-sha", HEAD, "--repo", "acme/app")
+        self.assertEqual(rc, 0, out)
+        self.assertIn(f"status ready-check posted on {HEAD[:7]}", out)
+        self.assertEqual(self.posted(), [
+            f"api repos/{{owner}}/{{repo}}/statuses/{HEAD} -X POST -f state=success -f context=ready-check "
+            f"-f description=reviewed {HEAD[:7]} GH_REPO=acme/app"])
+
+    def test_a_status_that_cannot_be_posted_exits_nonzero_and_says_so(self):
+        rc, out = self.run_it("--mark", "--reviewed-sha", HEAD, status_fail="1")
+        self.assertEqual(rc, 2, out)
+        self.assertIn("WARNING: could not post the ready-check status", out)
+        self.assertIn("HTTP 422", out)
+        self.assertFalse(self.marked(), "a failed post leaves the draft a draft, for a rerun to retry")
+
+    def test_the_status_is_posted_before_the_mark(self):
+        rc, out = self.run_it("--mark", "--reviewed-sha", HEAD)
+        self.assertEqual(rc, 0, out)
+        cmds = self.log.read_text().splitlines()
+        at = lambda pre: next(i for i, c in enumerate(cmds) if c.startswith(pre) and "--undo" not in c)
+        self.assertLess(at("api repos/{owner}/{repo}/statuses/"), at("pr ready 17"))
+
+    def test_a_pr_already_ready_gets_the_status_at_the_reviewed_head(self):
+        rc, out = self.run_it("--mark", "--reviewed-sha", HEAD, draft="false")
+        self.assertEqual((rc, len(self.posted()), self.marked()), (0, 1, False), out)
+        self.assertIn("already ready for review: nothing marked", out)
+        self.assertEqual(self.description(), f"reviewed {HEAD[:7]}")
+        self.log.write_text("")
+        rc, out = self.run_it("--mark", "--reviewed-sha", "b" * 40, draft="false")
+        self.assertEqual((rc, self.posted()), (1, []), "not the reviewed head: no status")
+
+    def test_the_exempt_paths_post_and_name_their_basis(self):
+        cases = {
+            f"exempt: tests-only delta after {'b' * 7}": ("--reviewed-sha", "b" * 40, delta("tests/test_x.py")),
+            "exempt: pin": ("--skip-kind", "pin", delta("config/skills.pin")),
+            "exempt: tests and docs only": (None, None, delta(("tests/test_x.py", "added"))),
+        }
+        for want, (flag, val, cmp) in cases.items():
+            for draft in ("true", "false"):
+                self.log.write_text("")
+                args = ["--mark"] + ([flag, val] if flag else [])
+                rc, out = self.run_it(*args, compare=cmp, draft=draft)
+                self.assertEqual(rc, 0, (want, out))
+                self.assertEqual(len(self.posted()), 1, (want, draft, out))
+                self.assertIn(f"/statuses/{HEAD} ", self.posted()[0])
+                self.assertEqual(self.description(), want)
+
+    def test_a_failed_post_on_a_ready_pr_says_no_ready(self):
+        rc, out = self.run_it("--mark", "--reviewed-sha", HEAD, draft="false", status_fail="1")
+        self.assertEqual(rc, 2, out)
+        self.assertIn("WARNING: could not post", out)
+        self.assertFalse([ln for ln in out.splitlines() if ln.startswith("READY")], out)
+
+    def test_a_ready_pr_says_ready_after_the_post(self):
+        rc, out = self.run_it("--mark", "--reviewed-sha", HEAD, draft="false")
+        self.assertEqual(rc, 0, out)
+        self.assertLess(out.index("status ready-check posted"), out.index("\nREADY"))
+
+    def test_a_mark_gh_refuses_after_the_post_says_still_a_draft(self):
+        rc, out = self.run_it("--mark", "--reviewed-sha", HEAD, ready_rc=1)
+        self.assertEqual(rc, 2, out)
+        self.assertEqual(len(self.posted()), 1)
+        self.assertIn(f"/statuses/{HEAD} ", self.posted()[0])
+        self.assertIn("the PR is still a draft", out)
+        self.assertIn("a rerun retries the mark", out)
+        self.assertFalse([ln for ln in out.splitlines() if ln.startswith("READY")], out)
+
+    def test_a_push_after_the_post_on_a_ready_pr_says_the_old_status_is_harmless(self):
+        rc, out = self.run_it("--mark", "--reviewed-sha", HEAD, draft="false", flip="d" * 40, flip_at="status")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("the head moved to " + "d" * 40 + " after the status was posted", out)
+        self.assertIn("is not the new head: harmless", out)
+        self.assertFalse([ln for ln in out.splitlines() if ln.startswith("READY")], out)
+
+    def test_a_failed_head_read_after_the_post_on_a_ready_pr_is_not_called_a_move(self):
+        rc, out = self.run_it("--mark", "--reviewed-sha", HEAD, draft="false", flip="HTTP 502: bad gateway", flip_at="status")
+        self.assertEqual(rc, 2, out)
+        self.assertIn("could not read the head after the status was posted (HTTP 502: bad gateway)", out)
+        self.assertNotIn("the head moved to", out)
+        self.assertFalse([ln for ln in out.splitlines() if ln.startswith("READY")], out)
+
+    def test_a_push_as_it_marks_says_the_old_status_is_harmless(self):
+        rc, out = self.run_it("--mark", "--reviewed-sha", HEAD, flip="d" * 40)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("is not the new head: harmless", out)
+
+    def test_not_ready_posts_no_status(self):
+        rc, out = self.run_it("--mark", "--reviewed-sha", HEAD, required=checks(("ci", "fail")))
+        self.assertEqual((rc, self.posted()), (1, []), out)
+        rc, out = self.run_it("--mark", "--reviewed-sha", "b" * 40)
+        self.assertEqual((rc, self.posted()), (1, []), out)
+
+    def test_without_mark_no_status_is_posted(self):
+        rc, out = self.run_it("--reviewed-sha", HEAD)
+        self.assertEqual((rc, self.posted()), (0, []), out)
+
+
+class PreReady(GhFake):
+    """A checkout's .github/pre-ready.sh runs before READY, at the PR head only."""
+
+    def repo(self, script=None, mode=0o755):
+        d = self.dir / "repo"
+        shutil.rmtree(d, ignore_errors=True)
+        d.mkdir()
+        git = lambda *a: subprocess.run(["git", "-C", str(d), *a], check=True, capture_output=True, text=True).stdout.strip()
+        git("init", "-q")
+        git("config", "user.email", "t@example.com")
+        git("config", "user.name", "t")
+        if script is not None:
+            (d / ".github").mkdir()
+            (d / ".github" / "pre-ready.sh").write_text(script)
+            (d / ".github" / "pre-ready.sh").chmod(mode)
+        (d / "f").write_text("x")
+        git("add", "-A")
+        git("commit", "-q", "-m", "c")
+        return d, git("rev-parse", "HEAD")
+
+    def test_no_pre_ready_script_behaves_as_before(self):
+        d, sha = self.repo()
+        rc, out = self.run_it("--reviewed-sha", sha, head=sha, cwd=d)
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("pre-ready", out)
+        self.assertTrue(out.rstrip().endswith("\nREADY"), out)
+
+    def test_a_passing_script_runs_from_the_top_level_and_ready_follows(self):
+        d, sha = self.repo('echo "ran in $(pwd)" > ran.txt\n', mode=0o644)
+        sub = d / "sub"
+        sub.mkdir()
+        rc, out = self.run_it("--reviewed-sha", sha, head=sha, cwd=sub)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("pre-ready: .github/pre-ready.sh passed", out)
+        self.assertTrue(out.rstrip().endswith("\nREADY"), out)
+        self.assertEqual((d / "ran.txt").read_text().split(" in ", 1)[1].strip(), str(d.resolve()))
+
+    def test_a_failing_script_is_not_ready_with_the_last_15_lines(self):
+        d, sha = self.repo('for i in $(seq 1 20); do echo "line $i"; done\nexit 3\n')
+        rc, out = self.run_it("--reviewed-sha", sha, head=sha, cwd=d)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("NOT READY: .github/pre-ready.sh failed", out)
+        self.assertIn("line 20", out)
+        self.assertIn("line 6\n", out)
+        self.assertNotIn("line 5\n", out)
+        self.assertNotIn("\nREADY", out)
+
+    def test_a_checkout_not_at_the_head_is_not_ready_and_the_script_does_not_run(self):
+        d, sha = self.repo('touch ran.txt\n')
+        rc, out = self.run_it("--reviewed-sha", HEAD, head=HEAD, cwd=d)
+        self.assertEqual(rc, 1, out)
+        self.assertIn(f"NOT READY: the checkout is at {sha}, not the head {HEAD}", out)
+        self.assertFalse((d / "ran.txt").exists())
+
+    def test_the_script_waits_for_the_cheaper_checks(self):
+        d, sha = self.repo('touch ran.txt\n')
+        rc, out = self.run_it("--reviewed-sha", sha, head=sha, cwd=d, required=checks(("ci", "fail")))
+        self.assertEqual(rc, 1, out)
+        self.assertFalse((d / "ran.txt").exists())
+
+    def test_the_script_reads_no_stdin(self):
+        d, sha = self.repo('cat > got.txt\n')
+        rc, out = self.run_it("--reviewed-sha", sha, head=sha, cwd=d)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual((d / "got.txt").read_text(), "")
+
+    def test_a_failing_script_stops_the_mark_and_the_status(self):
+        d, sha = self.repo("exit 1\n")
+        rc, out = self.run_it("--mark", "--reviewed-sha", sha, head=sha, cwd=d)
+        self.assertEqual(rc, 1, out)
+        self.assertNotIn("pr ready 17", self.log.read_text())
+        self.assertNotIn("statuses", self.log.read_text())
 
 
 if __name__ == "__main__":

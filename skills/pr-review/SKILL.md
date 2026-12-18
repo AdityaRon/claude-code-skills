@@ -161,7 +161,11 @@ description: How to write, return or delegate a PR review, answer review comment
   one the skip above covers, said in the handoff), with required checks
   green or each red one explained in the handoff. Mark with
   `bash ~/.claude/skills/pr-review/bin/ready-check.sh <PR> --reviewed-sha <sha> --mark`:
-  it runs `gh pr ready` itself on READY. Never run `gh pr ready` yourself,
+  on READY it first posts the `ready-check` commit status main requires
+  (on a PR already ready too, and on the exempt paths; exit 2, nothing
+  marked, if that fails), then runs `gh pr ready` itself. If the checkout has
+  `.github/pre-ready.sh`, ready-check runs it, with the checkout at the PR
+  head, and says NOT READY if it fails. Never run `gh pr ready` yourself,
   nor from a loop that waits for CI: no guard denies it, so this rule is
   the gate. Without `--reviewed-sha`, `--mark` marks only added test
   lines and the top-level README/CHANGELOG; docs, comments, generated

@@ -9,10 +9,16 @@
 # docs|comments|generated|pin claim, logged. --before-ci lets a draft's
 # unreported checks wait until after the mark.
 # Exit 0 ready (with --mark, marked or already ready); 1 not ready, or no checks
-# reported yet; 2 a usage or gh error, or a mark gh could not take back.
+# reported yet; 2 a usage or gh error, a mark gh could not take back, or a
+# status that could not be posted.
+# A checkout with .github/pre-ready.sh must be at the PR head and pass it (run
+# with bash from its top level, stdin from /dev/null, no timeout: this Mac has
+# none) before READY. Every READY --mark, on a draft or a PR already ready,
+# posts a `ready-check` commit status on the head it read, before `gh pr ready`:
+# a failed post leaves the draft unmarked, and a rerun retries.
 set -u
 
-usage() { sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; }
 
 PR="" SHA="" MARK=0 KIND="" BEFORE_CI=0
 SHORT_SHA='^[0-9a-f]{7,64}$' FULL_SHA='^[0-9a-f]{40,64}$'
@@ -179,6 +185,8 @@ if [[ $NOCHECKS -eq 0 ]]; then
   HAVE=$(printf '%s' "$LIST" | jq -r '.[].name')
   while IFS= read -r n; do
     [[ -z "$n" ]] && continue
+    # The status this script posts: a required check that is absent until it posts it.
+    [[ "$n" == ready-check ]] && continue
     if ! printf '%s\n' "$HAVE" | grep -Fxq -- "$n"; then
       MISSING=$((MISSING + 1))
       if [[ $BEFORE_CI -eq 1 && "$DRAFT" == true ]]; then
@@ -209,6 +217,21 @@ verdict() {
     echo "READY (checks only: no --reviewed-sha, so the head was not compared with a review)"
   fi
 }
+# A repo's own pre-ready script, after the cheaper checks: the checkout must be
+# the PR head, or the script would read other code than the PR's.
+if [[ $RC -eq 0 ]] && TOP=$(git rev-parse --show-toplevel 2>/dev/null) && [[ -f "$TOP/.github/pre-ready.sh" ]]; then
+  CO=$(git -C "$TOP" rev-parse HEAD 2>&1)
+  if [[ "$CO" != "$HEAD" ]]; then
+    echo "NOT READY: the checkout is at $CO, not the head $HEAD: check out the head, then run it again"
+    RC=1
+  elif PRE=$(cd "$TOP" && bash .github/pre-ready.sh </dev/null 2>&1); then
+    echo "pre-ready: .github/pre-ready.sh passed"
+  else
+    echo "NOT READY: .github/pre-ready.sh failed; last 15 lines:"
+    printf '%s\n' "$PRE" | tail -n 15
+    RC=1
+  fi
+fi
 LOG="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/logs/pr-ready.log"
 log_row() {   # HEAD BASIS
   local url
@@ -218,12 +241,37 @@ log_row() {   # HEAD BASIS
 }
 # With --mark the verdict waits for the mark: a READY line beside an undone mark
 # would read as ready. gh has no mark-at-this-sha, so the head is read again.
-[[ $RC -eq 0 && $MARK -eq 1 && "$DRAFT" == true ]] || verdict
+[[ $RC -eq 0 && $MARK -eq 1 ]] || verdict
+# The status goes first, on a draft or a PR already ready, at the head read: the
+# branch requires it, so a mark without it is unmergeable, and a failed post leaves
+# the draft a draft for a rerun to retry. It names its basis. READY is said after it.
+if [[ $RC -eq 0 && $MARK -eq 1 ]]; then
+  if [[ -n "$KIND" ]]; then DESC="exempt: $KIND"
+  elif [[ "$BASIS" == skip:tests-docs ]]; then DESC="exempt: tests and docs only"
+  elif [[ $EXEMPT -eq 1 ]]; then DESC="exempt: tests-only delta after ${SHA:0:7}"
+  else DESC="reviewed ${HEAD:0:7}"; fi
+  if OUT=$(gh api "repos/{owner}/{repo}/statuses/$HEAD" -X POST -f state=success -f context=ready-check \
+      -f description="$DESC" 2>&1); then
+    echo "status ready-check posted on ${HEAD:0:7} ($DESC)"
+  else
+    echo "ready-check: WARNING: could not post the ready-check status on $HEAD, so nothing was marked: $OUT"; exit 2
+  fi
+fi
 if [[ $RC -eq 0 && $MARK -eq 1 && "$DRAFT" != true ]]; then
+  NOW=$(gh pr view "$PR" --json headRefOid --jq .headRefOid 2>&1)
+  if ! [[ "$NOW" =~ $FULL_SHA ]]; then
+    echo "ready-check: could not read the head after the status was posted ($NOW): the status on ${HEAD:0:7} stands; run it again to confirm"
+    exit 2
+  elif [[ "$NOW" != "$HEAD" ]]; then
+    echo "NOT READY: the head moved to $NOW after the status was posted (the ready-check status on ${HEAD:0:7} is not the new head: harmless, and a rerun posts one on it)"
+    exit 1
+  fi
+  verdict
   echo "already ready for review: nothing marked"
 elif [[ $RC -eq 0 && $MARK -eq 1 ]]; then
   if ! OUT=$(gh pr ready "$PR" 2>&1); then
-    echo "ready-check: gh pr ready $PR failed: $OUT"; exit 2
+    echo "ready-check: gh pr ready $PR failed: $OUT"
+    echo "the PR is still a draft; the ready-check status on ${HEAD:0:7} stands, and a rerun retries the mark"; exit 2
   fi
   NOW=$(gh pr view "$PR" --json headRefOid --jq .headRefOid 2>&1)
   if [[ "$NOW" != "$HEAD" ]]; then
@@ -231,7 +279,7 @@ elif [[ $RC -eq 0 && $MARK -eq 1 ]]; then
     if ! [[ "$NOW" =~ $FULL_SHA ]]; then
       echo "ready-check: could not read the head after the mark ($NOW)"; MOVED=0
     else
-      echo "NOT READY: the head moved to $NOW as it was marked"
+      echo "NOT READY: the head moved to $NOW as it was marked (the ready-check status on ${HEAD:0:7} is not the new head: harmless, and a rerun posts one on it)"
     fi
     if OUT=$(gh pr ready "$PR" --undo 2>&1); then
       echo "back to draft: run it again"; [[ $MOVED -eq 1 ]] && exit 1; exit 2
