@@ -17,8 +17,8 @@ the N most recently created merged PRs, not the N most recently merged.
 
 A job's signatures are the distinct lines of its failed log (`gh run view
 --log-failed`, at most --log-cap bytes) in the repo's test-failure formats: `  FAIL:
-<name>` (two leading spaces, as tests/lib.sh's fail() prints it), a shellcheck SC
-code, pytest's `FAILED <id>`, or a line starting with a Python exception
+<name>` (two leading spaces, as tests/lib.sh's fail() prints it), a shellcheck
+finding (its tty `^--^ SC2086 (` marker or gcc `[SC2086]`, kept as `shellcheck SC2086`), pytest's `FAILED <id>`, or a line starting with a Python exception
 (`...Error: ` / `...Exception: `). Each is normalised: log prefix, timestamps,
 runner temp paths and bare numbers removed. A job counts once for each signature.
 A job that never got a runner (no runner name, no steps, annotation "not
@@ -45,7 +45,7 @@ LINE_STAMP = re.compile(r"^" + STAMP.pattern + r" ?")
 CLOCK = re.compile(r"\b\d\d:\d\d:\d\d(?:\.\d+)?\b")
 TMP_PATH = re.compile(r"(?:/[\w.@+-]+)*/_temp(?:/\S*)?|/tmp/\S*|/private/tmp/\S*|/var/folders/\S*")
 BARE_NUMBER = re.compile(r"(?<![\w.-])\d+(?![\w.-])")
-SC_LINE = re.compile(r"\^-+ SC\d{4} \(|\[SC\d{4}\]")  # shellcheck's tty and gcc formats, not a line naming a code
+SC_LINE = re.compile(r"\^-*\^? (SC\d{4}) \(|\[(SC\d{4})\]")  # tty marker (^-- or ^---^) or gcc [SCdddd], not a line naming a code
 FAIL_LINE = re.compile(r"^  FAIL: (.+)")  # tests/lib.sh fail(): two leading spaces
 PY_LINE = re.compile(r"^FAILED \S|^[\w.]*(?:Error|Exception): ")  # pytest summary; a traceback's last line
 
@@ -71,7 +71,11 @@ def signatures(log):
         if m:
             # tests/lib.sh prints "FAIL: <name>  <detail>"; the detail varies.
             sig = normalise("FAIL: " + re.split(r"\s{2,}", m.group(1).strip())[0])
-        elif SC_LINE.search(line) or PY_LINE.match(line):
+        elif SC_LINE.search(line):
+            # The marker's width follows the span, so one check at two places reads alike only by its code.
+            m = SC_LINE.search(line)
+            sig = "shellcheck " + (m.group(1) or m.group(2))
+        elif PY_LINE.match(line):
             sig = normalise(line)
         else:
             continue

@@ -110,7 +110,7 @@ rm "$TMP/fx.logfail/log.202.txt"
 spec norm '{"prs":[
  {"n":1,"jobs":[{"id":201,"kind":"failed","log":"^-- SC2086 (info): Double quote to prevent globbing"},
                 {"id":211,"kind":"failed","name":"py","log":"AssertionError: 3 files under /home/runner/work/_temp/ab12 at @TS@"}]},
- {"n":2,"jobs":[{"id":202,"kind":"failed","log":"^-- SC2086 (info): Double quote to prevent globbing"},
+ {"n":2,"jobs":[{"id":202,"kind":"failed","log":"  ^--------^ SC2086 (info): Double quote to prevent globbing"},
                 {"id":212,"kind":"failed","name":"py","log":"AssertionError: 12 files under /home/runner/work/_temp/zz99 at @TS@"}]}]}'
 
 # The failure was the first attempt of a run that went green on the second.
@@ -197,7 +197,7 @@ cases() {
   [[ $RC -eq 0 ]] || echo "norm: exit $RC, not 0: $OUT"
   grep -q '(2 PRs, o/r)' <<<"$OUT" && [[ $(grep -c '^[0-9]\. ' <<<"$OUT") -eq 2 ]] \
     || echo "norm: the same failure with other times, counts and temp paths is not one signature: $OUT"
-  grep -q 'SC2086' <<<"$OUT" && grep -q 'AssertionError: N files under <tmp>' <<<"$OUT" || echo "norm: the signatures are not normalised: $OUT"
+  grep -q 'shellcheck SC2086' <<<"$OUT" && grep -q 'AssertionError: N files under <tmp>' <<<"$OUT" || echo "norm: the signatures are not normalised: $OUT"
 
   run "$s" retry
   [[ $RC -eq 0 ]] && grep -q 'FAIL: flaky' <<<"$OUT" && grep -q 'actions/runs/101/attempts/1$' <<<"$OUT" \
@@ -249,7 +249,8 @@ mut "failed reads not recorded" readfail 's/^            self.failures.append(.*
 mut "retried runs not read" retry 's/            or (r.get("run_attempt") or 1) > 1\]/            or False]/'
 mut "first line only per job" multi 's/^        if sig not in out:/        if out:\n            break\n        if sig not in out:/'
 mut "FAIL anchor removed" passing 's/^FAIL_LINE = re.compile(r"^  FAIL: /FAIL_LINE = re.compile(r".*FAIL: /'
-mut "shellcheck anchor removed" passing 's/^SC_LINE = re.compile(.*/SC_LINE = re.compile(r"\\bSC\\d{4}\\b")/'
+mut "shellcheck wide marker unread" norm 's/\\^-\*\\^? (SC/\\^-+ (SC/'
+mut "shellcheck anchor removed" passing 's/^SC_LINE = re.compile(.*/SC_LINE = re.compile(r"\\b(SC\\d{4})\\b")/'
 mut "Error anchor removed" passing 's/^PY_LINE = re.compile(.*/PY_LINE = re.compile(r"\\bFAILED\\b|\\b[A-Za-z_.]*[a-z]Error\\b")/; s/PY_LINE.match(line)/PY_LINE.search(line)/'
 mut "branch not encoded" branch 's/urllib.parse.quote(pr\["headRefName"\], safe="")/pr["headRefName"]/'
 mut "stderr back on a pipe" bigerr 's/stdout=subprocess.PIPE, stderr=errf)/stdout=subprocess.PIPE, stderr=subprocess.PIPE)/'
