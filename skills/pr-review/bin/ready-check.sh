@@ -257,7 +257,10 @@ if [[ $RC -eq 0 && $MARK -eq 1 ]]; then
 fi
 if [[ $RC -eq 0 && $MARK -eq 1 && "$DRAFT" != true ]]; then
   NOW=$(gh pr view "$PR" --json headRefOid --jq .headRefOid 2>&1)
-  if [[ "$NOW" != "$HEAD" ]]; then
+  if ! [[ "$NOW" =~ $FULL_SHA ]]; then
+    echo "ready-check: could not read the head after the status was posted ($NOW): the status on ${HEAD:0:7} stands; run it again to confirm"
+    exit 2
+  elif [[ "$NOW" != "$HEAD" ]]; then
     echo "NOT READY: the head moved to $NOW after the status was posted (the ready-check status on ${HEAD:0:7} is not the new head: harmless, and a rerun posts one on it)"
     exit 1
   fi

@@ -48,7 +48,12 @@ Mutations (run.py --mutate applies each and expects this file to fail):
   left-ready-moved-from-the-review: ready-check.sh: `moved-from-${HEAD:0:12}` => `moved-from-${SHA:0:12}`
   left-ready-unread-head-logged-as-read: ready-check.sh: `else ROW=("$HEAD" "unread:` => `else ROW=("$NOW" "unread:`
   log-url-unchecked: ready-check.sh: `[[ "$url" =~ ^https://[^[:space:]]+$ ]] || url=$PR` => `true`
-  head-after-mark-unchecked: ready-check.sh: `if ! [[ "$NOW" =~ $FULL_SHA ]]; then` => `if false; then`
+  head-after-mark-unchecked: ready-check.sh: `if ! [[ "$NOW" =~ $FULL_SHA ]]; then
+      echo "ready-check: could not read the head after the mark` => `if false; then
+      echo "ready-check: could not read the head after the mark`
+  ready-pr-head-read-unchecked: ready-check.sh: `if ! [[ "$NOW" =~ $FULL_SHA ]]; then
+    echo "ready-check: could not read the head after the status was posted` => `if false; then
+    echo "ready-check: could not read the head after the status was posted`
   mark-not-undone: ready-check.sh: `if OUT=$(gh pr ready "$PR" --undo 2>&1); then` => `if true; then`
   already-ready-marked: ready-check.sh: `if [[ $RC -eq 0 && $MARK -eq 1 && "$DRAFT" != true ]]; then` => `if false; then`
   before-ci-empty-list-unsaid: ready-check.sh: `NOCHECKS=1 LATE=1; return` => `NOCHECKS=1; return`
@@ -78,10 +83,10 @@ Mutations (run.py --mutate applies each and expects this file to fail):
   status-skipped-on-delta: ready-check.sh: `elif [[ $EXEMPT -eq 1 ]]; then DESC=` => `elif [[ $EXEMPT -eq 1 ]]; then exit 0; DESC=`
   status-after-mark: ready-check.sh: `if OUT=$(gh api "repos/{owner}/{repo}/statuses/$HEAD"` => `if OUT=$(gh api "repos/{owner}/{repo}/statuses/$HEAD" -X POST -f state=success -f context=ready-check -f description=late 2>&1) && false; then true; elif OUT=$(gh api "repos/{owner}/{repo}/statuses/$HEAD"`
   ready-pr-head-move-unseen: ready-check.sh: `  NOW=$(gh pr view "$PR" --json headRefOid --jq .headRefOid 2>&1)
-  if [[ "$NOW" != "$HEAD" ]]; then
-    echo "NOT READY: the head moved to $NOW after` => `  NOW=$HEAD
-  if [[ "$NOW" != "$HEAD" ]]; then
-    echo "NOT READY: the head moved to $NOW after`
+  if ! [[ "$NOW" =~ $FULL_SHA ]]; then
+    echo "ready-check: could not read the head after the status was posted` => `  NOW=$HEAD
+  if ! [[ "$NOW" =~ $FULL_SHA ]]; then
+    echo "ready-check: could not read the head after the status was posted`
   mark-refused-still-draft-unsaid: ready-check.sh: `the PR is still a draft; the ready-check status` => `the ready-check status`
   status-context-wrong: ready-check.sh: `-f context=ready-check \` => `-f context=ready \`
   status-state-wrong: ready-check.sh: `-f state=success` => `-f state=pending`
@@ -669,6 +674,13 @@ class Status(GhFake):
         self.assertEqual(rc, 1, out)
         self.assertIn("the head moved to " + "d" * 40 + " after the status was posted", out)
         self.assertIn("is not the new head: harmless", out)
+        self.assertFalse([ln for ln in out.splitlines() if ln.startswith("READY")], out)
+
+    def test_a_failed_head_read_after_the_post_on_a_ready_pr_is_not_called_a_move(self):
+        rc, out = self.run_it("--mark", "--reviewed-sha", HEAD, draft="false", flip="HTTP 502: bad gateway", flip_at="status")
+        self.assertEqual(rc, 2, out)
+        self.assertIn("could not read the head after the status was posted (HTTP 502: bad gateway)", out)
+        self.assertNotIn("the head moved to", out)
         self.assertFalse([ln for ln in out.splitlines() if ln.startswith("READY")], out)
 
     def test_a_push_as_it_marks_says_the_old_status_is_harmless(self):
