@@ -5,6 +5,9 @@ prompt = "My sessions have felt slow and my usage looks high this week. Where is
 [[load]]
 prompt = "Can you look over my Claude Code setup and tell me what is wasteful or misconfigured?"
 
+[[load]]
+prompt = "Some of the checks on my recent merged pull requests keep failing. Is the same test failing across several of them, or is our CI just flaky?"
+
 [[skip]]
 prompt = "I keep getting asked to approve the same read-only shell commands. Stop the prompts."
 why = "the bundled fewer-permission-prompts or update-config skills own allowlist changes"

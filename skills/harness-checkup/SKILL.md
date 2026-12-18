@@ -1,6 +1,6 @@
 ---
 name: harness-checkup
-description: Run the harness's own checkup and relay what it finds. Use when asked what is costing the most on this machine, to check my setup, or why sessions are slow or expensive. Not for general advice about Claude Code.
+description: Run the harness's own checkup and relay what it finds. Use when asked what is costing the most on this machine, to check my setup, or why sessions are slow or expensive, or to sweep recent merged PRs for CI failures that repeat (repeat failures, flaky CI). Not for general advice about Claude Code.
 ---
 
 # Harness checkup
@@ -34,9 +34,25 @@ no measurement of its own.
 4. Say what it could not tell: a tool it names as failed (with its exit
    status) leaves that cost out of the ranking, so the ranking is of what ran.
 
+5. The repeat-failure sweep, only when asked or when its stamp is over 30 days
+   old (`find ~/.claude/state/harness-checkup/repeat-failures.stamp -mtime -30`
+   prints nothing, or the file is absent); a checkup run does not pay for it
+   every time. Run `python3 ~/.claude/skills/harness-checkup/bin/repeat-failures.py`
+   (`--repo OWNER/NAME` to name repos, `--prs N`, `--since YYYY-MM-DD`). It
+   reads the failed CI jobs of the 50 most recently created merged PRs of two repos with
+   `gh` (what `gh pr list --state merged --limit 50` returns: by creation date, not
+   merge date), about 40 s. Exit 0: relay each repeated signature as printed (job, PRs, run URL),
+   then read its run's log and propose in your relay one test, lint rule or
+   review line for it; the script proposes nothing. Exit 1: say nothing
+   repeats. Exit 2: a read failed, so relay the signatures it still printed, as for exit 0, and
+   say which read failed, from its output's "Reads that failed" lines; the sweep is
+   incomplete. Relay the unstarted
+   count and what was read. After exit 0 or 1 (not 2), `touch` the stamp (mkdir -p
+   its folder first). Unstarted jobs are never a signature.
+
 ## Rules
 
 - Never read raw transcripts or chat text to add to the script's numbers.
 - Never print a dollar amount; the script shows spend as a share, so relay that.
-- Never clone, install, or use the network. Offer a fix; do not run it.
+- Never clone, install, or use the network (step 5 reads GitHub through `gh`, only as step 5 says). Offer a fix; do not run it.
 - Keep the reply to one screen.
