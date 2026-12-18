@@ -90,6 +90,7 @@ Mutations (run.py --mutate applies each and expects this file to fail):
   mark-refused-still-draft-unsaid: ready-check.sh: `the PR is still a draft; the ready-check status` => `the ready-check status`
   status-context-wrong: ready-check.sh: `-f context=ready-check \` => `-f context=ready \`
   status-state-wrong: ready-check.sh: `-f state=success` => `-f state=pending`
+  own-status-counted-missing: ready-check.sh: `[[ "$n" == ready-check ]] && continue` => `true`
   status-head-moved-unsaid: ready-check.sh: `as it was marked (the ready-check status on ${HEAD:0:7} is not the new head: harmless, and a rerun posts one on it)"` => `as it was marked"`
   status-head-moved-unsaid-ready-pr: ready-check.sh: `after the status was posted (the ready-check status on ${HEAD:0:7} is not the new head: harmless, and a rerun posts one on it)"` => `after the status was posted"`
   pre-ready-stdin-open: ready-check.sh: `bash .github/pre-ready.sh </dev/null 2>&1` => `bash .github/pre-ready.sh 2>&1`
@@ -601,6 +602,19 @@ class Status(GhFake):
 
     def description(self):
         return self.posted()[0].split("-f description=", 1)[1].rsplit(" GH_REPO=", 1)[0]
+
+    def test_a_branch_that_requires_ready_check_itself_still_marks_and_posts(self):
+        # Both repos' rules require the status this script posts; it cannot have reported yet.
+        rc, out = self.run_it("--mark", "--reviewed-sha", HEAD, required=checks(("build", "pass")),
+                              protected="build\nready-check")
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("ready-check is required and has not reported", out)
+        self.assertEqual(len(self.posted()), 1, out)
+        self.assertTrue(self.marked(), out)
+        rc, out = self.run_it("--mark", "--reviewed-sha", HEAD, required=checks(("build", "pass")),
+                              protected="build\nready-check\ne2e")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("NOT READY: e2e is required and has not reported on this head", out)
 
     def test_a_mark_at_the_reviewed_head_posts_the_status(self):
         rc, out = self.run_it("--mark", "--reviewed-sha", HEAD, "--repo", "acme/app")

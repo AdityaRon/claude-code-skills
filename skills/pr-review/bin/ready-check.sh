@@ -185,6 +185,8 @@ if [[ $NOCHECKS -eq 0 ]]; then
   HAVE=$(printf '%s' "$LIST" | jq -r '.[].name')
   while IFS= read -r n; do
     [[ -z "$n" ]] && continue
+    # The status this script posts: a required check that is absent until it posts it.
+    [[ "$n" == ready-check ]] && continue
     if ! printf '%s\n' "$HAVE" | grep -Fxq -- "$n"; then
       MISSING=$((MISSING + 1))
       if [[ $BEFORE_CI -eq 1 && "$DRAFT" == true ]]; then
