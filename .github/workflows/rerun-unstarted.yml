@@ -3,10 +3,11 @@ name: Rerun unstarted CI
 # GitHub sometimes never starts a job on a macOS runner and cancels it after
 # waiting, with the annotation "The job was not acquired by Runner of type hosted
 # even after multiple attempts": no runner name, no steps. A person reran those by
-# hand (27 skills CI jobs in the 30 days to 2026-12-18). This reruns
+# hand (28 skills CI jobs on runs created 2026-11-18 to 2026-12-18, counting
+# every attempt: 19 on a run's last attempt, 9 on one later rerun). This reruns
 # the run once or twice, and only when nothing else in it failed.
-# The workflow is matched by name: renaming CI breaks the link silently. workflow_run fires only once this file is
-# on main.
+# The workflow is matched by name: renaming CI breaks the link silently.
+# workflow_run fires only once this file is on main.
 on:
   workflow_run:
     workflows: ["CI"]
