@@ -1,6 +1,6 @@
 ---
 name: harness-checkup
-description: Run the harness's own checkup and relay what it finds. Use when asked what is costing the most on this machine, to check my setup, or why sessions are slow or expensive. Not for general advice about Claude Code.
+description: Run the harness's own checkup and relay what it finds. Use when asked what is costing the most on this machine, to check my setup, or why sessions are slow or expensive, or to sweep recent merged PRs for CI failures that repeat (repeat failures, flaky CI). Not for general advice about Claude Code.
 ---
 
 # Harness checkup
@@ -39,12 +39,15 @@ no measurement of its own.
    prints nothing, or the file is absent); a checkup run does not pay for it
    every time. Run `python3 ~/.claude/skills/harness-checkup/bin/repeat-failures.py`
    (`--repo OWNER/NAME` to name repos, `--prs N`, `--since YYYY-MM-DD`). It
-   reads the last 50 merged PRs' failed CI jobs of two repos with `gh`, about
-   40 s. Exit 0: relay each repeated signature as printed (job, PRs, run URL),
+   reads the failed CI jobs of the 50 most recently created merged PRs of two repos with
+   `gh` (what `gh pr list --state merged --limit 50` returns: by creation date, not
+   merge date), about 40 s. Exit 0: relay each repeated signature as printed (job, PRs, run URL),
    then read its run's log and propose in your relay one test, lint rule or
    review line for it; the script proposes nothing. Exit 1: say nothing
-   repeats. Exit 2: say which read failed, from its output. Relay the unstarted
-   count and what was read. After exit 0 or 1, `touch` the stamp (mkdir -p
+   repeats. Exit 2: a read failed, so relay the signatures it still printed, as for exit 0, and
+   say which read failed, from its output's "Reads that failed" lines; the sweep is
+   incomplete. Relay the unstarted
+   count and what was read. After exit 0 or 1 (not 2), `touch` the stamp (mkdir -p
    its folder first). Unstarted jobs are never a signature.
 
 ## Rules

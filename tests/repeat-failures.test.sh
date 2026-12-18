@@ -27,7 +27,10 @@ case "$1 $2" in
       */check-runs/*/annotations*) j=${p#*/check-runs/}; j=${j%%/*}; cat "$FX/ann.$j.json" 2>/dev/null || echo '[[]]' ;;
       *) nf ;;
     esac ;;
-  "run view") cat "$FX/log.$5.txt" 2>/dev/null || nf ;;
+  "run view")
+    # bigerr.<job>: 200 KB on stderr first, more than a pipe holds.
+    [[ -f "$FX/bigerr.$5" ]] && head -c 200000 /dev/zero | tr '\0' 'e' >&2
+    cat "$FX/log.$5.txt" 2>/dev/null || nf ;;
   *) nf ;;
 esac
 GH
@@ -35,18 +38,18 @@ chmod +x "$TMP/bin/gh"
 
 # mkfix DIR SPEC.json: one run (id 100+n, commit c<n>) a PR; logs in gh's tab-separated form.
 cat > "$TMP/mkfix.py" <<'PY'
-import json, os, sys
+import json, os, sys, urllib.parse
 d, spec = sys.argv[1], json.load(open(sys.argv[2]))
 os.makedirs(d, exist_ok=True)
 def w(name, obj):
     with open(os.path.join(d, name), "w") as f:
         json.dump(obj, f)
-w("prs.json", [{"number": p["n"], "headRefName": "b%d" % p["n"], "createdAt": "2026-12-01T00:00:00Z",
+w("prs.json", [{"number": p["n"], "headRefName": p.get("branch", "b%d" % p["n"]), "createdAt": "2026-12-01T00:00:00Z",
                 "mergedAt": p.get("merged", "2026-12-10T00:00:00Z")} for p in spec["prs"]])
 for p in spec["prs"]:
     n, run = p["n"], 100 + p["n"]
     w("commits.%d.json" % n, [[{"sha": "c%d" % n}]])
-    w("runs.b%d.json" % n, [{"workflow_runs": [
+    w("runs.%s.json" % urllib.parse.quote(p.get("branch", "b%d" % n), safe=""), [{"workflow_runs": [
         {"id": run, "head_sha": "c%d" % n, "conclusion": p.get("run", "failure"), "run_attempt": p.get("attempt", 1),
          "html_url": "https://github.com/o/r/actions/runs/%d" % run},
         {"id": 900 + n, "head_sha": "other", "conclusion": "failure", "run_attempt": 1, "html_url": "x"}]}])
@@ -67,6 +70,8 @@ for p in spec["prs"]:
             ts = "2026-12-1%d" % n
             lines = ["%s\tRun tests\t%sT10:0%d:00.%d0Z %s" % (job["name"], ts, n, n, t.replace("@TS@", ts + "T11:22:3%dZ" % n))
                      for t in j["log"].split("\n")]
+            if j.get("bigerr"):
+                open(os.path.join(d, "bigerr.%d" % jid), "w").close()
             with open(os.path.join(d, "log.%d.txt" % jid), "w") as f:
                 f.write("\n".join(lines) + "\n")
     w("jobs.%d.json" % run, [{"total_count": len(jobs), "jobs": jobs}])
@@ -117,9 +122,41 @@ spec retry '{"prs":[
 spec cap "{\"prs\":[
  {\"n\":1,\"jobs\":[{\"id\":201,\"kind\":\"failed\",\"log\":\"$(printf 'noise noise noise noise\\n%.0s' 1 2 3 4 5 6)\\n  FAIL: late  d\"}]}]}"
 
+# Two failing tests in one job; the second also fails in PR 2.
+spec multi '{"prs":[
+ {"n":1,"jobs":[{"id":201,"kind":"failed","log":"  FAIL: first only here  d\n  FAIL: second again  d"}]},
+ {"n":2,"jobs":[{"id":202,"kind":"failed","log":"  FAIL: second again  d"}]}]}'
+
+# Passing lines that mention an error, then a real failure unique to each PR.
+spec passing '{"prs":[
+ {"n":1,"jobs":[{"id":201,"kind":"failed","log":"  OK: raises KeyError on bad input\ntest_x (KeyError) ... ok\n  OK: no FAIL: here\n  FAIL: real one  d"}]},
+ {"n":2,"jobs":[{"id":202,"kind":"failed","log":"  OK: raises KeyError on bad input\ntest_x (KeyError) ... ok\n  OK: no FAIL: here\n  FAIL: real two  d"}]}]}'
+
+# The anchored formats: pytest FAILED, a traceback's last line.
+spec formats '{"prs":[
+ {"n":1,"jobs":[{"id":201,"kind":"failed","log":"Traceback (most recent call last):\nKeyError: x\nFAILED tests/a.py::t - KeyError"}]},
+ {"n":2,"jobs":[{"id":202,"kind":"failed","log":"Traceback (most recent call last):\nKeyError: x\nFAILED tests/a.py::t - KeyError"}]}]}'
+
+# Branch names with + and #, which a query string would eat.
+spec branch '{"prs":[
+ {"n":1,"branch":"feat+x#y","jobs":[{"id":201,"kind":"failed","log":"  FAIL: odd branch  d"}]},
+ {"n":2,"jobs":[{"id":202,"kind":"failed","log":"  FAIL: odd branch  d"}]}]}'
+
+# A gh that writes 200 KB to stderr before the log.
+spec bigerr '{"prs":[
+ {"n":1,"jobs":[{"id":201,"kind":"failed","bigerr":1,"log":"  FAIL: noisy  d"}]},
+ {"n":2,"jobs":[{"id":202,"kind":"failed","log":"  FAIL: noisy  d"}]}]}'
+
 run() {  # SCRIPT FIXTURE [args]: sets OUT and RC
   local s=$1 f=$2; shift 2
-  OUT=$(FX="$TMP/fx.$f" PATH="$TMP/bin:$PATH" python3 "$s" --repo o/r --prs 10 "$@" 2>&1); RC=$?
+  # A 20 s limit (no timeout command here): a hang reads as exit 124.
+  OUT=$(FX="$TMP/fx.$f" PATH="$TMP/bin:$PATH" python3 -c '
+import subprocess, sys
+try:
+    p = subprocess.run(["python3"] + sys.argv[1:], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True, timeout=20)
+    sys.stdout.write(p.stdout); sys.exit(p.returncode)
+except subprocess.TimeoutExpired:
+    print("hung"); sys.exit(124)' "$s" --repo o/r --prs 10 "$@" 2>&1); RC=$?
 }
 calls() { grep -c "$1" "$TMP/fx.$2/gh.log" 2>/dev/null || true; }
 
@@ -166,6 +203,19 @@ cases() {
   [[ $RC -eq 0 ]] && grep -q 'FAIL: flaky' <<<"$OUT" && grep -q 'actions/runs/101/attempts/1$' <<<"$OUT" \
     || echo "retry: the failed first attempt of a run that passed is not read: $OUT"
 
+  run "$s" multi
+  grep -q 'FAIL: second again' <<<"$OUT" && grep -q 'PRs: #1, #2$' <<<"$OUT" && ! grep -q 'first only here' <<<"$OUT" \
+    || echo "multi: the second failing test of a job is not counted: $OUT"
+  run "$s" passing
+  [[ $RC -eq 1 ]] && ! grep -q 'KeyError\|no FAIL' <<<"$OUT" || echo "passing: a passing line made a signature (exit $RC): $OUT"
+  run "$s" formats
+  grep -q '^[12]\. KeyError: x ' <<<"$OUT" && grep -q 'FAILED tests/a.py::t - KeyError' <<<"$OUT" \
+    || echo "formats: a pytest FAILED line or a traceback's exception line is not a signature: $OUT"
+  run "$s" branch
+  [[ $RC -eq 0 ]] && grep -q 'FAIL: odd branch' <<<"$OUT" || echo "branch: a branch with + and # does not read its runs (exit $RC): $OUT"
+  run "$s" bigerr
+  [[ $RC -eq 0 ]] && grep -q 'FAIL: noisy' <<<"$OUT" || echo "bigerr: 200 KB of stderr hangs or fails the log read (exit $RC): $OUT"
+
   run "$s" cap --log-cap 100
   grep -q '1 with no matching line' <<<"$OUT" || echo "cap: read past --log-cap: $OUT"
   run "$s" repeat --since 2026-12-11
@@ -175,7 +225,7 @@ cases() {
 
 echo "=== repeat-failures.py against a fake gh ==="
 R=$(cases "$RF")
-[[ -z "$R" ]] && pass "every case holds (repeat, single, unstarted, readfail, logfail, norm, retry, cap, since)" || fail "cases" "$R"
+[[ -z "$R" ]] && pass "every case holds (repeat, single, unstarted, readfail, logfail, norm, retry, multi, passing, formats, branch, bigerr, cap, since)" || fail "cases" "$R"
 python3 "$RF" --help >/dev/null 2>&1 && pass "--help runs" || fail "--help" ""
 FX="$TMP/fx.repeat" PATH="$TMP/bin:$PATH" python3 "$RF" --repo o/r --since 12-11 >/dev/null 2>&1; [[ $? -eq 2 ]] \
   && pass "a malformed --since is a usage error (exit 2), no gh call" || fail "--since check" ""
@@ -197,6 +247,11 @@ mut "timestamps not normalised" norm 's/    t = STAMP.sub("", t)/    pass/'
 mut "exit 2 path removed" readfail 's/return 2 if reader.failures else (0 if found else 1)/return 0 if found else 1/'
 mut "failed reads not recorded" readfail 's/^            self.failures.append(.*/            pass/'
 mut "retried runs not read" retry 's/            or (r.get("run_attempt") or 1) > 1\]/            or False]/'
+mut "first line only per job" multi 's/^        if sig not in out:/        if out:\n            break\n        if sig not in out:/'
+mut "FAIL anchor removed" passing 's/^FAIL_LINE = re.compile(r"^  FAIL: /FAIL_LINE = re.compile(r".*FAIL: /'
+mut "Error anchor removed" passing 's/^PY_LINE = re.compile(.*/PY_LINE = re.compile(r"\\bFAILED\\b|\\b[A-Za-z_.]*[a-z]Error\\b")/; s/PY_LINE.match(line)/PY_LINE.search(line)/'
+mut "branch not encoded" branch 's/urllib.parse.quote(pr\["headRefName"\], safe="")/pr["headRefName"]/'
+mut "stderr back on a pipe" bigerr 's/stdout=subprocess.PIPE, stderr=errf)/stdout=subprocess.PIPE, stderr=subprocess.PIPE)/'
 mut "log cap not applied" cap 's/p.stdout.read(self.log_cap)/p.stdout.read()/'
 
 results

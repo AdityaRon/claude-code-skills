@@ -12,10 +12,15 @@ usage: repeat-failures.py [--repo OWNER/NAME ...] [--prs N] [--since YYYY-MM-DD]
 Exit 0 with output, 1 if nothing repeats, 2 if a read failed (the output names
 which; the signatures it did find are still printed).
 
-A signature is the first line of a failed job's log (`gh run view --log-failed`,
-at most --log-cap bytes) matching the repo's test-failure format: `FAIL: <name>`
-(tests/lib.sh), a shellcheck SC code, or a Python FAILED / ...Error line. It is
-normalised: log prefix, timestamps, runner temp paths and bare numbers removed.
+"The last N merged PRs" means what `gh pr list --state merged --limit N` returns:
+the N most recently created merged PRs, not the N most recently merged.
+
+A job's signatures are the distinct lines of its failed log (`gh run view
+--log-failed`, at most --log-cap bytes) in the repo's test-failure formats: `  FAIL:
+<name>` (two leading spaces, as tests/lib.sh's fail() prints it), a shellcheck SC
+code, pytest's `FAILED <id>`, or a line starting with a Python exception
+(`...Error: ` / `...Exception: `). Each is normalised: log prefix, timestamps,
+runner temp paths and bare numbers removed. A job counts once for each signature.
 A job that never got a runner (no runner name, no steps, annotation "not
 acquired by Runner") is counted apart and is never a signature.
 """
@@ -24,7 +29,9 @@ import json
 import re
 import subprocess
 import sys
+import tempfile
 import threading
+import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 
 DEFAULT_REPOS = ["AdityaRon/claude-code-harness", "AdityaRon/claude-code-skills"]
@@ -34,12 +41,13 @@ NOT_ACQUIRED = "not acquired by runner"
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 LOG_PREFIX = re.compile(r"^[^\t\n]*\t[^\t\n]*\t")
 STAMP = re.compile(r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(?:\.\d+)?Z?")
+LINE_STAMP = re.compile(r"^" + STAMP.pattern + r" ?")
 CLOCK = re.compile(r"\b\d\d:\d\d:\d\d(?:\.\d+)?\b")
 TMP_PATH = re.compile(r"(?:/[\w.@+-]+)*/_temp(?:/\S*)?|/tmp/\S*|/private/tmp/\S*|/var/folders/\S*")
 BARE_NUMBER = re.compile(r"(?<![\w.-])\d+(?![\w.-])")
 SC_LINE = re.compile(r"\bSC\d{4}\b")
-FAIL_LINE = re.compile(r"\bFAIL: (.+)")
-PY_LINE = re.compile(r"\bFAILED\b|\b[A-Za-z_.]*[a-z]Error\b")
+FAIL_LINE = re.compile(r"^  FAIL: (.+)")  # tests/lib.sh fail(): two leading spaces
+PY_LINE = re.compile(r"^FAILED \S|^[\w.]*(?:Error|Exception): ")  # pytest summary; a traceback's last line
 
 
 def normalise(text):
@@ -52,21 +60,24 @@ def normalise(text):
     return re.sub(r"\s+", " ", t).strip()
 
 
-def signature(log):
-    """The first matching line of LOG, normalised; None when no line matches."""
+def signatures(log):
+    """The distinct matching lines of LOG, normalised, in order of first appearance."""
+    out = []
     for raw in log.splitlines():
         line = ANSI.sub("", raw)
         line = LOG_PREFIX.sub("", line, count=1) if "\t" in line else line
-        line = STAMP.sub("", line, count=1).strip()
-        if re.match(r"\s*OK:", line):  # tests/lib.sh's pass line
-            continue
-        m = FAIL_LINE.search(line)
+        line = LINE_STAMP.sub("", line, count=1).rstrip()
+        m = FAIL_LINE.match(line)
         if m:
             # tests/lib.sh prints "FAIL: <name>  <detail>"; the detail varies.
-            return normalise("FAIL: " + re.split(r"\s{2,}", m.group(1).strip())[0])
-        if SC_LINE.search(line) or PY_LINE.search(line):
-            return normalise(line)
-    return None
+            sig = normalise("FAIL: " + re.split(r"\s{2,}", m.group(1).strip())[0])
+        elif SC_LINE.search(line) or PY_LINE.match(line):
+            sig = normalise(line)
+        else:
+            continue
+        if sig not in out:
+            out.append(sig)
+    return out
 
 
 class Reader:
@@ -130,20 +141,23 @@ class Reader:
 
     def _failed_log(self, repo, run_id, job_id):
         what = "%s run %s job %s log" % (repo, run_id, job_id)
-        try:
-            p = subprocess.Popen(["gh", "run", "view", str(run_id), "--job", str(job_id), "--log-failed", "-R", repo],
-                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        except OSError as e:
-            self.fail(what, "cannot run gh: %s" % e)
-            return None
-        data = p.stdout.read(self.log_cap)
-        capped = len(data) >= self.log_cap
-        if capped:
-            p.kill()
-        err = p.stderr.read(2000) if not capped else b""
-        p.stdout.close()
-        p.stderr.close()
-        rc = p.wait()
+        # stderr goes to a file, not a pipe: a gh that writes more than the pipe holds
+        # would block while this reads stdout.
+        with tempfile.TemporaryFile() as errf:
+            try:
+                p = subprocess.Popen(["gh", "run", "view", str(run_id), "--job", str(job_id), "--log-failed", "-R", repo],
+                                     stdout=subprocess.PIPE, stderr=errf)
+            except OSError as e:
+                self.fail(what, "cannot run gh: %s" % e)
+                return None
+            data = p.stdout.read(self.log_cap)
+            capped = len(data) >= self.log_cap
+            if capped:
+                p.kill()
+            p.stdout.close()
+            rc = p.wait()
+            errf.seek(0)
+            err = errf.read(2000)
         if rc != 0 and not capped:
             self.fail(what, "gh run view exited %d: %s" % (rc, err.decode("utf-8", "replace").strip()[:200]))
             return None
@@ -173,7 +187,7 @@ def sweep(reader, repo, nprs, since):
             return []
         shas = set(c["sha"] for page in commits for c in page)
         pages = reader.api("%s PR #%s runs" % (repo, n),
-                           "repos/%s/actions/runs?branch=%s&per_page=100" % (repo, pr["headRefName"]))
+                           "repos/%s/actions/runs?branch=%s&per_page=100" % (repo, urllib.parse.quote(pr["headRefName"], safe="")))
         if pages is None:
             return []
         seen, runs = set(), []
@@ -233,22 +247,23 @@ def sweep(reader, repo, nprs, since):
     def sig_of(item):
         n, r, j = item
         log = reader.failed_log(repo, r["id"], j["id"])
-        return None if log is None else (signature(log) or "")
+        return None if log is None else signatures(log)
 
-    for (n, r, j), sig in zip(failed, pmap(reader, sig_of, failed)):
-        if sig is None:
+    for (n, r, j), sigs in zip(failed, pmap(reader, sig_of, failed)):
+        if sigs is None:
             continue
         out["logs"] += 1
-        if not sig:
+        if not sigs:
             out["unsigned"] += 1
             continue
-        s = out["sigs"].setdefault(sig, {"prs": set(), "jobs": set(), "url": None})
-        s["prs"].add(n)
-        s["jobs"].add(j.get("name") or "?")
-        if s["url"] is None:
-            # A rerun's run page shows its last attempt: point at the attempt this job ran in.
-            s["url"] = r["html_url"] if (r.get("run_attempt") or 1) < 2 else "%s/attempts/%s" % (
-                r["html_url"], j.get("run_attempt") or r["run_attempt"])
+        for sig in sigs:
+            s = out["sigs"].setdefault(sig, {"prs": set(), "jobs": set(), "url": None})
+            s["prs"].add(n)
+            s["jobs"].add(j.get("name") or "?")
+            if s["url"] is None:
+                # A rerun's run page shows its last attempt: point at the attempt this job ran in.
+                s["url"] = r["html_url"] if (r.get("run_attempt") or 1) < 2 else "%s/attempts/%s" % (
+                    r["html_url"], j.get("run_attempt") or r["run_attempt"])
     return out
 
 
@@ -257,7 +272,7 @@ def main(argv):
                                  epilog="Exit 0 with output, 1 if nothing repeats, 2 if a read failed.")
     ap.add_argument("--repo", action="append", metavar="OWNER/NAME",
                     help="a repository to read; repeatable (default: %s)" % ", ".join(DEFAULT_REPOS))
-    ap.add_argument("--prs", type=int, default=50, help="merged PRs to read per repo (default 50)")
+    ap.add_argument("--prs", type=int, default=50, help="merged PRs to read per repo (default 50): the N most recently created merged PRs, as `gh pr list --state merged --limit N` returns them, not the N most recently merged")
     ap.add_argument("--since", metavar="YYYY-MM-DD", help="only PRs merged on or after this date")
     ap.add_argument("--log-cap", type=int, default=2097152,
                     help="bytes read of each failed job's log (default 2097152: the logs read so far are about "
