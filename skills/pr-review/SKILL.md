@@ -107,7 +107,9 @@ description: How to write, return or delegate a PR review, answer review comment
   differing props", not "0 found"); a parity claim names the flag or mode
   it held under. For each branch or mapping a test is said to cover,
   delete it in a throwaway worktree at that head and run the nearest test
-  file.
+  file through `python3 -I ~/.claude/skills/pr-review/bin/capped-run.py --
+  <command>`, which kills it past 120 s or 1 GB: a mutant can loop or
+  read without end.
 - A delegated reviewer, subagent or session, does not delegate, and calls
   the advisor only if the brief says so: its checks are the mutation runs
   and the caller's read of each finding. A finding you cannot settle is a
