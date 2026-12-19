@@ -15,16 +15,24 @@ Mutations (run.py --mutate applies each and expects this file to fail):
   own-session: capped-run.py: `p = subprocess.Popen(cmd)` => `p = subprocess.Popen(cmd, start_new_session=True)`
   signal-status-raw: capped-run.py: `return 128 - p.returncode if p.returncode < 0 else p.returncode` => `return p.returncode`
   no-usage-check: capped-run.py: `if not cmd or not 0 < a.seconds < float('inf') or a.mb <= 0:` => `if not cmd:`
+  seconds-unbounded: capped-run.py: `not 0 < a.seconds < float('inf')` => `not 0 < a.seconds`
+  footprint-not-read: capped-run.py: `    if LIBSYSTEM:` => `    if False:`
+  no-handlers: capped-run.py: `signal.signal(s, stop)` => `pass`
+  no-start-check: capped-run.py: `if pid in procs and procs[pid][2] == start}` => `if pid in procs}`
+  one-stop-round: capped-run.py: `for _ in range(20):` => `for _ in range(1):`
 """
 from __future__ import annotations
 
+import importlib.util
 import os
+import signal
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SCRIPT = Path(__file__).resolve().parent.parent / "bin" / "capped-run.py"
 GROW = ("import time\nb = []\nfor _ in range(40):\n    b.append(bytearray(10 * 2**20))\n"
@@ -33,6 +41,13 @@ GROW = ("import time\nb = []\nfor _ in range(40):\n    b.append(bytearray(10 * 2
 ESCAPE = ("import os, sys, time\npid = os.fork()\nif pid == 0:\n    os.setsid()\n"
           "    null = os.open(os.devnull, os.O_WRONLY)\n    os.dup2(null, 1)\n    os.dup2(null, 2)\n"
           "    open(sys.argv[1], 'w').write(str(os.getpid()))\n{body}\n    os._exit(0)\n{parent}\n")
+
+
+def load():
+    spec = importlib.util.spec_from_file_location("capped_run", SCRIPT)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 def capped(*args, timeout=90):
@@ -123,12 +138,51 @@ class CappedRunTest(unittest.TestCase):
         caller.wait()
         self.assertTrue(gone(int(self.pidfile.read_text())), "the command outlived its caller's group")
 
+    @unittest.skipUnless(sys.platform == "darwin", "macOS reads the footprint")
+    def test_on_macos_clean_file_pages_do_not_count(self):
+        # 200 MB of a mapped file, read: resident, but not in the footprint.
+        sparse = Path(self.tmp.name) / "sparse"
+        with open(sparse, "wb") as f:
+            f.truncate(200 * 2**20)
+        code = ("import mmap, sys, time\nf = open(sys.argv[1], 'rb')\n"
+                "m = mmap.mmap(f.fileno(), 0, prot=mmap.PROT_READ)\n"
+                "s = sum(m[i] for i in range(0, len(m), 4096))\ntime.sleep(1)\n")
+        p, _ = capped("--mb", "100", "--seconds", "20", "--", sys.executable, "-c", code, str(sparse))
+        self.assertEqual(p.returncode, 0, p.stderr)
+
+    def test_a_term_to_capped_run_kills_the_run(self):
+        p = subprocess.Popen([sys.executable, str(SCRIPT), "--", "sh", "-c", f"echo $$ > {self.pidfile}; exec sleep 30"],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        end = time.monotonic() + 5
+        while not (self.pidfile.exists() and self.pidfile.read_text().strip()) and time.monotonic() < end:
+            time.sleep(0.05)
+        p.send_signal(signal.SIGTERM)
+        self.assertEqual(p.wait(timeout=10), 143)
+        self.assertTrue(gone(int(self.pidfile.read_text())), "the command outlived a TERM to capped-run")
+
+    def test_a_pid_with_another_start_time_is_not_in_the_run(self):
+        mod = load()
+        self.assertEqual(mod.alive({(5, "a")}, {5: (1, 0, "b")}), set())
+        self.assertEqual(mod.alive({(5, "a")}, {5: (1, 0, "a")}), {5})
+
+    def test_a_child_forked_during_the_kill_is_stopped_and_killed(self):
+        mod = load()
+        first = {1001: (1, 0, "a")}
+        later = {1001: (1, 0, "a"), 1002: (1001, 0, "b")}
+        snaps = iter([first])
+        sent = []
+        with mock.patch.object(mod, "processes", lambda: next(snaps, later)), \
+                mock.patch.object(mod, "signal_each", lambda pids, sig: sent.append((sig, set(pids)))):
+            mod.kill_run({(1001, "a")})
+        self.assertEqual(sent, [(signal.SIGSTOP, {1001}), (signal.SIGSTOP, {1002}), (signal.SIGKILL, {1001, 1002})])
+
     def test_a_signal_kill_reads_as_128_plus_n(self):
         p, _ = capped("--", "sh", "-c", "kill -9 $$")
         self.assertEqual(p.returncode, 137)
 
     def test_usage_errors_exit_2(self):
         for args in ([], ["--"], ["--seconds", "0", "--", "true"], ["--seconds", "nan", "--", "true"],
+                     ["--seconds", "inf", "--", "true"],
                      ["--mb", "0", "--", "true"]):
             with self.subTest(args=args):
                 p, _ = capped(*args)

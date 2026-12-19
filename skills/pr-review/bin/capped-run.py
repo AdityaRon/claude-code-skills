@@ -8,15 +8,18 @@ process group, so a kill aimed at the caller's group (an outer timeout, a tool's
 own limit) still reaches it. Every 0.2 s this reads every process (from /proc
 where there is one, else from ps) and adds to the run each one whose parent is in
 the run, so a child that calls setsid stays in it, even once its parent ends.
-Past --mb megabytes of their summed resident memory (default 1024) or past
---seconds (default 120), every process in the run is stopped, the run is read
-again until no new child appears (a stopped process cannot fork), and all are
-killed. Any still alive when the command ends are killed too, so a mutant's
+Past --mb megabytes of their summed memory (default 1024) or past --seconds
+(default 120), every process in the run is stopped, the run is read again until
+no new child appears (a stopped process cannot fork; 20 reads at most), and all
+are killed. On macOS a process's memory is its physical footprint, what the
+kernel's memory killer counts: resident plus compressed, without clean file
+pages, so a reader of zeros is counted though its pages compress to nothing.
+Elsewhere, or where the footprint cannot be read, it is the resident size. Any still alive when the command ends are killed too, so a mutant's
 stuck child does not outlive its run.
 
 Limits of what it sees: a child whose parent ends between two reads (0.2 s apart)
 before it is seen; memory shared after a fork, counted once per process, so a run
-can be killed early, never late; and a pid the system reuses in the instant between
+can be killed early, never late; on Linux, memory swapped out; and a pid the system reuses in the instant between
 a read and a signal, or within the start time's resolution (1 s from ps on macOS),
 could be signalled. If this script alone is killed with SIGKILL, the run goes on:
 kill the caller's process group instead, which holds both.
@@ -27,6 +30,7 @@ time limit, 125 past the memory limit, each with a line on stderr saying which;
 so a limit set with ulimit -v is not enough there.
 """
 import argparse
+import ctypes
 import os
 import signal
 import subprocess
@@ -34,6 +38,20 @@ import sys
 import time
 
 POLL = 0.2
+try:
+    LIBSYSTEM = ctypes.CDLL('/usr/lib/libSystem.B.dylib') if sys.platform == 'darwin' else None
+except OSError:
+    LIBSYSTEM = None
+
+
+def size_kb(pid, rss_kb):
+    """PID's memory in KB: on macOS its phys_footprint (proc_pid_rusage, flavor 0,
+    the tenth 64-bit field), else RSS_KB, its resident size."""
+    if LIBSYSTEM:
+        buf = (ctypes.c_uint64 * 12)()
+        if LIBSYSTEM.proc_pid_rusage(pid, 0, buf) == 0:
+            return buf[9] // 1024
+    return rss_kb
 
 
 def processes():
@@ -77,7 +95,7 @@ def grow(run, procs):
                 run.add((pid, start))
                 pids.add(pid)
                 added = True
-    return sum(procs[p][1] for p in pids)
+    return sum(size_kb(p, procs[p][1]) for p in pids)
 
 
 def signal_each(pids, sig):
