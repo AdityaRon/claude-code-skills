@@ -150,6 +150,21 @@ class CappedRunTest(unittest.TestCase):
         p, _ = capped("--mb", "100", "--seconds", "20", "--", sys.executable, "-c", code, str(sparse))
         self.assertEqual(p.returncode, 0, p.stderr)
 
+    def test_the_footprint_is_used_where_it_can_be_read(self):
+        mod = load()
+
+        class Lib:
+            def __init__(self, rc):
+                self.rc = rc
+
+            def proc_pid_rusage(self, pid, flavor, buf):
+                buf[9] = 300 * 2**20
+                return self.rc
+
+        for lib, want in ((Lib(0), 300 * 1024), (Lib(-1), 5), (None, 5)):
+            with self.subTest(lib=lib and lib.rc), mock.patch.object(mod, "LIBSYSTEM", lib):
+                self.assertEqual(mod.size_kb(1, 5), want)
+
     def test_a_term_to_capped_run_kills_the_run(self):
         p = subprocess.Popen([sys.executable, str(SCRIPT), "--", "sh", "-c", f"echo $$ > {self.pidfile}; exec sleep 30"],
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
