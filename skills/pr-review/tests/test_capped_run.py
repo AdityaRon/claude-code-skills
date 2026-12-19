@@ -17,6 +17,7 @@ Mutations (run.py --mutate applies each and expects this file to fail):
   no-usage-check: capped-run.py: `if not cmd or not 0 < a.seconds < float('inf') or a.mb <= 0:` => `if not cmd:`
   seconds-unbounded: capped-run.py: `not 0 < a.seconds < float('inf')` => `not 0 < a.seconds`
   footprint-not-read: capped-run.py: `    if LIBSYSTEM:` => `    if False:`
+  grow-rss: capped-run.py: `sum(size_kb(p, procs[p][1]) for p in pids)` => `sum(procs[p][1] for p in pids)`
   no-handlers: capped-run.py: `signal.signal(s, stop)` => `pass`
   no-start-check: capped-run.py: `if pid in procs and procs[pid][2] == start}` => `if pid in procs}`
   one-stop-round: capped-run.py: `for _ in range(20):` => `for _ in range(1):`
@@ -164,6 +165,18 @@ class CappedRunTest(unittest.TestCase):
         for lib, want in ((Lib(0), 300 * 1024), (Lib(-1), 5), (None, 5)):
             with self.subTest(lib=lib and lib.rc), mock.patch.object(mod, "LIBSYSTEM", lib):
                 self.assertEqual(mod.size_kb(1, 5), want)
+
+    def test_the_run_is_measured_by_footprint_where_it_can_be_read(self):
+        mod = load()
+
+        class Lib:
+            def proc_pid_rusage(self, pid, flavor, buf):
+                buf[9] = 300 * 2**20
+                return 0
+
+        procs = {7: (1, 5, "s"), 8: (7, 5, "t")}
+        with mock.patch.object(mod, "LIBSYSTEM", Lib()):
+            self.assertEqual(mod.grow({(7, "s")}, procs), 600 * 1024)
 
     def test_a_term_to_capped_run_kills_the_run(self):
         p = subprocess.Popen([sys.executable, str(SCRIPT), "--", "sh", "-c", f"echo $$ > {self.pidfile}; exec sleep 30"],
