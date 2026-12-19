@@ -186,9 +186,9 @@ whole context.
      way moves the row at the next scan.
    - ROUTE is each item on my PRs that asks something: a `[consider]`,
      `[question]`, `[blocking]` or `[do]` tag, a question, or changes
-     requested, an approval's body and inline threads included (an approval
-     carrying a `[consider]` was once logged as status and routed nothing until
-     the user asked twice). A bare approval or "LGTM" is not in it. Route each
+     requested, an approval's body and inline threads included (an approval's
+     `[consider]` is easy to log as status and miss). A bare approval or
+     "LGTM" is not in it. Route each
      at step 3.
    - The scan logs the tick's GitHub work before you start it, a `todo` row per
      ROUTE item and per review or re-look (`logged:`), so a compaction mid-tick
@@ -285,8 +285,8 @@ whole context.
      nothing new. Several pages of one read go to one listing (`DUMP...`).
    - With `scan: full` only, each watched channel: the same as the DM, with its own page file, listing and
      `--channel <id>`: the first page in full, never with `oldest` (with it,
-     Slack returns the oldest messages first, and a DM once looked quiet with
-     four unread). Read in full every NEW and MOVED thread, not only those
+     Slack returns the oldest messages first, so new replies are missed).
+     Read in full every NEW and MOVED thread, not only those
      that name the user: a reply count that moved is a reply someone may be
      waiting on. A top-level post that names nobody is an event for the
      `routing` entry whose `channels` holds the channel (step 3).
@@ -505,7 +505,7 @@ whole context.
      (step 3), and its `owner:` line says so; leave it out for a message the
      user asked for themselves. The channel is the header's `to:`: with no
      header, pass `--channel <id>` unless the ID is a permalink.
-     A peer no longer says "done" after a send, so close the routed item the
+     Peers don't say "done" after a send, so close the routed item the
      draft answered here, as CLOSE in step 3 says: by the link the item was
      routed under (`PY B/hub.py routed <the thread>` prints it), not the
      thread the draft went to when they differ. Answer
