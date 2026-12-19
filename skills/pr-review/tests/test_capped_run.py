@@ -8,13 +8,13 @@ a limit makes a test fail, not the machine. Background children write to
 Mutations (run.py --mutate applies each and expects this file to fail):
   no-time-limit: capped-run.py: `time.monotonic() > deadline` => `False`
   no-memory-limit: capped-run.py: `if kb > a.mb * 1024 else ''` => `if False else ''`
-  group-only: capped-run.py: `(pgid == root or ppid in pids)` => `(pgid == root)`
-  run-not-killed: capped-run.py: `                os.kill(pid, signal.SIGKILL)` => `                pass`
-  run-left-at-end: capped-run.py: `    grow(run, root, processes())
-    kill_run(run, root)
+  parent-link-dropped: capped-run.py: `if pid not in pids and ppid in pids:` => `if False:`
+  run-not-killed: capped-run.py: `    signal_each(alive(run, processes()), signal.SIGKILL)` => `    pass`
+  run-left-at-end: capped-run.py: `    kill_run(run)
     return 128` => `    return 128`
+  own-session: capped-run.py: `p = subprocess.Popen(cmd)` => `p = subprocess.Popen(cmd, start_new_session=True)`
   signal-status-raw: capped-run.py: `return 128 - p.returncode if p.returncode < 0 else p.returncode` => `return p.returncode`
-  no-usage-check: capped-run.py: `if not cmd or a.seconds <= 0 or a.mb <= 0:` => `if not cmd:`
+  no-usage-check: capped-run.py: `if not cmd or not 0 < a.seconds < float('inf') or a.mb <= 0:` => `if not cmd:`
 """
 from __future__ import annotations
 
@@ -111,12 +111,25 @@ class CappedRunTest(unittest.TestCase):
         self.assertLess(took, 10)
         self.assertTrue(gone(int(self.pidfile.read_text())), "the grandchild outlived the command")
 
+    def test_a_kill_of_the_callers_group_reaches_the_command(self):
+        # The caller here is a shell in a group of its own; an outer timeout kills it.
+        caller = subprocess.Popen(
+            ["sh", "-c", f'"{sys.executable}" "{SCRIPT}" -- sh -c "echo \\$\\$ > {self.pidfile}; exec sleep 30"'],
+            start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        end = time.monotonic() + 5
+        while not (self.pidfile.exists() and self.pidfile.read_text().strip()) and time.monotonic() < end:
+            time.sleep(0.05)
+        os.killpg(caller.pid, 9)
+        caller.wait()
+        self.assertTrue(gone(int(self.pidfile.read_text())), "the command outlived its caller's group")
+
     def test_a_signal_kill_reads_as_128_plus_n(self):
         p, _ = capped("--", "sh", "-c", "kill -9 $$")
         self.assertEqual(p.returncode, 137)
 
     def test_usage_errors_exit_2(self):
-        for args in ([], ["--"], ["--seconds", "0", "--", "true"], ["--mb", "0", "--", "true"]):
+        for args in ([], ["--"], ["--seconds", "0", "--", "true"], ["--seconds", "nan", "--", "true"],
+                     ["--mb", "0", "--", "true"]):
             with self.subTest(args=args):
                 p, _ = capped(*args)
                 self.assertEqual(p.returncode, 2)
