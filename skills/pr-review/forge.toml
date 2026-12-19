@@ -7,3 +7,4 @@ apply_flag = "--mark"
 
 [tests]
 "bin/ready-check.sh" = "tests/test_ready_check.py"
+"bin/capped-run.py" = "tests/test_capped_run.py"
