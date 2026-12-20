@@ -24,23 +24,18 @@ a read and a signal, or within the start time's resolution (1 s from ps on macOS
 could be signalled. If this script alone is killed with SIGKILL, the run goes on:
 kill the caller's process group instead, which holds both.
 
-Once the command has started, and after the run's processes are killed, it prints
-on stderr the seconds the run took and the most memory one of the 0.2 s reads saw,
-each against its limit: `capped-run: used 41.2 of 120 s, peak 812 of 1024 MB`, or
-`memory not read` when no read saw a process of the run. A peak between two reads
-is missed, and a process the run never saw (above) can write after this line, so
-take the last line with its prefix. Run a test unmutated first; set a limit it hits
-from this.
+Once the command has started it ends on one line on stderr, printed after the
+run's processes are killed: `capped-run: exit 1, used 41.2 of 120 s, peak 812 of
+1024 MB`, its exit status, the seconds the run took and the most memory one of the
+0.2 s reads saw, each against its limit (`memory not read` when no read saw a
+process of the run). A peak between two reads is missed, and a process the run
+never saw (above) can write after the line, so take the last one with its prefix.
+A signal to capped-run itself prints no such line. Run a test unmutated first, and
+set a limit it hits from this line.
 
 Exit status: the command's own, 128+N if a signal N killed it; 124 past the
 time limit, 125 past the memory limit, each with a line on stderr saying which;
-128+N, with a `capped-run: killed on signal N` line, when a TERM, INT or HUP to
-capped-run itself (an outer timeout) stops the run, one that comes before the run
-is set up included (one ignored when capped-run starts, as under nohup, stays
-ignored, for the command too); each killed line comes right before the used line.
-A SIGKILL to capped-run prints neither line, so a run with no used line is a run
-that did not finish; 127 if it cannot start; 2 for
-a usage error. macOS does not enforce RLIMIT_AS,
+127 if it cannot start; 2 for a usage error. macOS does not enforce RLIMIT_AS,
 so a limit set with ulimit -v is not enough there.
 """
 import argparse
@@ -52,7 +47,6 @@ import sys
 import time
 
 POLL = 0.2
-SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 try:
     LIBSYSTEM = ctypes.CDLL('/usr/lib/libSystem.B.dylib') if sys.platform == 'darwin' else None
 except OSError:
@@ -135,10 +129,10 @@ def kill_run(run):
     signal_each(alive(run, processes()), signal.SIGKILL)
 
 
-def used(seconds, peak_kb, a):
-    """The line a run ends on: its time and the most memory read, against the limits."""
+def used(status, seconds, peak_kb, a):
+    """The line a run ends on: its exit status, time and most memory read, against the limits."""
     mem = 'memory not read' if peak_kb is None else f'peak {peak_kb // 1024} of {a.mb} MB'
-    return f'capped-run: used {seconds:.1f} of {a.seconds:g} s, {mem}'
+    return f'capped-run: exit {status}, used {seconds:.1f} of {a.seconds:g} s, {mem}'
 
 
 def main(argv):
@@ -151,10 +145,6 @@ def main(argv):
     if not cmd or not 0 < a.seconds < float('inf') or a.mb <= 0:
         ap.print_usage(sys.stderr)
         return 2
-    caught = []   # a signal before the run is set up is acted on once it is
-    kept = [s for s in SIGNALS if signal.getsignal(s) != signal.SIG_IGN]   # nohup's HUP stays ignored
-    for s in kept:
-        signal.signal(s, lambda signum, _frame: caught.append(signum))
     start, peak = time.monotonic(), None
     try:
         p = subprocess.Popen(cmd)
@@ -166,14 +156,10 @@ def main(argv):
 
     def stop(signum, _frame):
         kill_run(run)
-        print(f'capped-run: killed on signal {signum}: {" ".join(cmd)}', file=sys.stderr)
-        print(used(time.monotonic() - start, peak, a), file=sys.stderr)
         sys.exit(128 + signum)
 
-    for s in kept:
+    for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(s, stop)
-    if caught:
-        stop(caught[0], None)
     deadline = time.monotonic() + a.seconds
     while p.poll() is None:
         kb = grow(run, processes())
@@ -184,13 +170,15 @@ def main(argv):
         if why:
             kill_run(run)
             p.wait()
+            rc = 124 if why.startswith('past') else 125
             print(f'capped-run: killed {why}: {" ".join(cmd)}', file=sys.stderr)
-            print(used(time.monotonic() - start, peak, a), file=sys.stderr)
-            return 124 if why.startswith('past') else 125
+            print(used(rc, time.monotonic() - start, peak, a), file=sys.stderr)
+            return rc
         time.sleep(POLL)
     kill_run(run)
-    print(used(time.monotonic() - start, peak, a), file=sys.stderr)
-    return 128 - p.returncode if p.returncode < 0 else p.returncode
+    rc = 128 - p.returncode if p.returncode < 0 else p.returncode
+    print(used(rc, time.monotonic() - start, peak, a), file=sys.stderr)
+    return rc
 
 
 if __name__ == '__main__':
