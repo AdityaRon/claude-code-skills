@@ -24,6 +24,12 @@ a read and a signal, or within the start time's resolution (1 s from ps on macOS
 could be signalled. If this script alone is killed with SIGKILL, the run goes on:
 kill the caller's process group instead, which holds both.
 
+Its last line on stderr, once the command has started, gives the seconds the run
+took and the most memory one of the 0.2 s reads saw, each against its limit:
+`capped-run: used 41.2 of 120 s, peak 812 of 1024 MB`, or `memory not read` when
+no read saw a process of the run. A peak between two reads is missed. Run a test
+unmutated first, and set a limit it hits from this line.
+
 Exit status: the command's own, 128+N if a signal N killed it; 124 past the
 time limit, 125 past the memory limit, each with a line on stderr saying which;
 127 if it cannot start; 2 for a usage error. macOS does not enforce RLIMIT_AS,
@@ -120,6 +126,12 @@ def kill_run(run):
     signal_each(alive(run, processes()), signal.SIGKILL)
 
 
+def used(seconds, peak_kb, a):
+    """The line a run ends on: its time and the most memory read, against the limits."""
+    mem = 'memory not read' if peak_kb is None else f'peak {peak_kb // 1024} of {a.mb} MB'
+    return f'capped-run: used {seconds:.1f} of {a.seconds:g} s, {mem}'
+
+
 def main(argv):
     ap = argparse.ArgumentParser(prog='capped-run.py', description='Run a command under time and memory limits.')
     ap.add_argument('--seconds', type=float, default=120)
@@ -130,6 +142,7 @@ def main(argv):
     if not cmd or not 0 < a.seconds < float('inf') or a.mb <= 0:
         ap.print_usage(sys.stderr)
         return 2
+    start, peak = time.monotonic(), None
     try:
         p = subprocess.Popen(cmd)
     except OSError as e:
@@ -140,6 +153,7 @@ def main(argv):
 
     def stop(signum, _frame):
         kill_run(run)
+        print(used(time.monotonic() - start, peak, a), file=sys.stderr)
         sys.exit(128 + signum)
 
     for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
@@ -147,14 +161,18 @@ def main(argv):
     deadline = time.monotonic() + a.seconds
     while p.poll() is None:
         kb = grow(run, processes())
+        if run:
+            peak = max(peak or 0, kb)
         why = (f'past {a.seconds:g} s' if time.monotonic() > deadline
                else f'at {kb // 1024} MB, past {a.mb} MB' if kb > a.mb * 1024 else '')
         if why:
             kill_run(run)
             p.wait()
             print(f'capped-run: killed {why}: {" ".join(cmd)}', file=sys.stderr)
+            print(used(time.monotonic() - start, peak, a), file=sys.stderr)
             return 124 if why.startswith('past') else 125
         time.sleep(POLL)
+    print(used(time.monotonic() - start, peak, a), file=sys.stderr)
     kill_run(run)
     return 128 - p.returncode if p.returncode < 0 else p.returncode
 
