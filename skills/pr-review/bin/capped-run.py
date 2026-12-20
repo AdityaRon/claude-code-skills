@@ -35,7 +35,8 @@ from this.
 Exit status: the command's own, 128+N if a signal N killed it; 124 past the
 time limit, 125 past the memory limit, each with a line on stderr saying which;
 128+N, with a `capped-run: killed on signal N` line, when a TERM, INT or HUP to
-capped-run itself (an outer timeout) stops the run; 127 if it cannot start; 2 for
+capped-run itself (an outer timeout) stops the run, one that comes before the run
+is set up included; each killed line comes right before the used line; 127 if it cannot start; 2 for
 a usage error. macOS does not enforce RLIMIT_AS,
 so a limit set with ulimit -v is not enough there.
 """
@@ -48,6 +49,7 @@ import sys
 import time
 
 POLL = 0.2
+SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 try:
     LIBSYSTEM = ctypes.CDLL('/usr/lib/libSystem.B.dylib') if sys.platform == 'darwin' else None
 except OSError:
@@ -146,6 +148,9 @@ def main(argv):
     if not cmd or not 0 < a.seconds < float('inf') or a.mb <= 0:
         ap.print_usage(sys.stderr)
         return 2
+    caught = []   # a signal before the run is set up is acted on once it is
+    for s in SIGNALS:
+        signal.signal(s, lambda signum, _frame: caught.append(signum))
     start, peak = time.monotonic(), None
     try:
         p = subprocess.Popen(cmd)
@@ -161,8 +166,10 @@ def main(argv):
         print(used(time.monotonic() - start, peak, a), file=sys.stderr)
         sys.exit(128 + signum)
 
-    for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+    for s in SIGNALS:
         signal.signal(s, stop)
+    if caught:
+        stop(caught[0], None)
     deadline = time.monotonic() + a.seconds
     while p.poll() is None:
         kb = grow(run, processes())

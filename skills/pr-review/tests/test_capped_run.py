@@ -39,6 +39,9 @@ Mutations (run.py --mutate applies each and expects this file to fail):
     return 128`
   no-usage-line-on-kill: capped-run.py: `            print(used(time.monotonic() - start, peak, a), file=sys.stderr)
             return 124` => `            return 124`
+  term-only: capped-run.py: `SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)` => `SIGNALS = (signal.SIGTERM,)`
+  signal-before-setup-lost: capped-run.py: `signal.signal(s, lambda signum, _frame: caught.append(signum))` => `signal.signal(s, signal.getsignal(s))`
+  caught-ignored: capped-run.py: `if caught:` => `if False:`
   no-killed-line-on-term: capped-run.py: `killed on signal {signum}` => `stopped on signal {signum}`
   no-usage-line-on-term: capped-run.py: `        print(used(time.monotonic() - start, peak, a), file=sys.stderr)
         sys.exit` => `        sys.exit`
@@ -56,6 +59,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -259,18 +263,57 @@ class CappedRunTest(unittest.TestCase):
         with mock.patch.object(mod, "LIBSYSTEM", Lib()):
             self.assertEqual(mod.grow({(7, "s")}, procs), 15 * 1024)
 
-    def test_a_term_to_capped_run_kills_the_run(self):
-        p = subprocess.Popen([sys.executable, str(SCRIPT), "--", "sh", "-c", f"echo $$ > {self.pidfile}; exec sleep 30"],
-                             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
-        end = time.monotonic() + 5
-        while not (self.pidfile.exists() and self.pidfile.read_text().strip()) and time.monotonic() < end:
-            time.sleep(0.05)
-        p.send_signal(signal.SIGTERM)
-        _out, err = p.communicate(timeout=10)
-        self.assertEqual(p.returncode, 143)
-        self.assertIn("capped-run: killed on signal 15: sh -c", err)
-        self.assertRegex((err.splitlines() or [""])[-1], r"^capped-run: used \d+\.\d of 120 s, ")
-        self.assertTrue(gone(int(self.pidfile.read_text())), "the command outlived a TERM to capped-run")
+    def test_a_term_int_or_hup_to_capped_run_kills_the_run(self):
+        for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            with self.subTest(sig=sig.name):
+                self.pidfile.unlink(missing_ok=True)
+                p = subprocess.Popen([sys.executable, str(SCRIPT), "--", "sh", "-c", f"echo $$ > {self.pidfile}; exec sleep 30"],
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+                end = time.monotonic() + 5
+                while not (self.pidfile.exists() and self.pidfile.read_text().strip()) and time.monotonic() < end:
+                    time.sleep(0.05)
+                p.send_signal(sig)
+                try:
+                    _out, err = p.communicate(timeout=10)
+                except subprocess.TimeoutExpired:
+                    p.kill()
+                    _out, err = p.communicate()
+                self.assertEqual(p.returncode, 128 + sig)
+                lines = err.splitlines()
+                self.assertTrue(lines[-2].startswith(f"capped-run: killed on signal {int(sig)}: sh -c"), err)
+                self.assertRegex(lines[-1], r"^capped-run: used \d+\.\d of 120 s, ")
+                self.assertTrue(gone(int(self.pidfile.read_text())), f"the command outlived a {sig.name} to capped-run")
+
+    def test_a_signal_before_the_run_is_set_up_is_acted_on(self):
+        mod = load()
+
+        class Early(Exception):
+            pass
+
+        def early(_signum, _frame):
+            raise Early("the TERM reached the handler that was there before capped-run")
+
+        def popen(cmd):
+            os.kill(os.getpid(), signal.SIGTERM)
+            child = subprocess.Popen(["sh", "-c", f"echo $$ > {self.pidfile}; exec sleep 5"])
+            end = time.monotonic() + 5
+            while not (self.pidfile.exists() and self.pidfile.read_text().strip()) and time.monotonic() < end:
+                time.sleep(0.05)
+            return child
+
+        err = io.StringIO()
+        saved = {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
+        signal.signal(signal.SIGTERM, early)
+        try:
+            with mock.patch.object(mod, "subprocess", types.SimpleNamespace(Popen=popen, run=subprocess.run)), \
+                    contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as cm:
+                mod.main(["--", "true"])
+        finally:
+            for sig, handler in saved.items():
+                signal.signal(sig, handler)
+        self.assertEqual(cm.exception.code, 143)
+        self.assertIn("capped-run: killed on signal 15: true", err.getvalue())
+        self.assertTrue(gone(int(self.pidfile.read_text())), "the command outlived a TERM that came during its start")
 
     def test_a_pid_with_another_start_time_is_not_in_the_run(self):
         mod = load()
