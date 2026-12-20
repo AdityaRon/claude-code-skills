@@ -36,7 +36,10 @@ Exit status: the command's own, 128+N if a signal N killed it; 124 past the
 time limit, 125 past the memory limit, each with a line on stderr saying which;
 128+N, with a `capped-run: killed on signal N` line, when a TERM, INT or HUP to
 capped-run itself (an outer timeout) stops the run, one that comes before the run
-is set up included; each killed line comes right before the used line; 127 if it cannot start; 2 for
+is set up included (one ignored when capped-run starts, as under nohup, stays
+ignored, for the command too); each killed line comes right before the used line.
+A SIGKILL to capped-run prints neither line, so a run with no used line is a run
+that did not finish; 127 if it cannot start; 2 for
 a usage error. macOS does not enforce RLIMIT_AS,
 so a limit set with ulimit -v is not enough there.
 """
@@ -149,7 +152,8 @@ def main(argv):
         ap.print_usage(sys.stderr)
         return 2
     caught = []   # a signal before the run is set up is acted on once it is
-    for s in SIGNALS:
+    kept = [s for s in SIGNALS if signal.getsignal(s) != signal.SIG_IGN]   # nohup's HUP stays ignored
+    for s in kept:
         signal.signal(s, lambda signum, _frame: caught.append(signum))
     start, peak = time.monotonic(), None
     try:
@@ -166,7 +170,7 @@ def main(argv):
         print(used(time.monotonic() - start, peak, a), file=sys.stderr)
         sys.exit(128 + signum)
 
-    for s in SIGNALS:
+    for s in kept:
         signal.signal(s, stop)
     if caught:
         stop(caught[0], None)
