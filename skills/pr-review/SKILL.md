@@ -109,7 +109,13 @@ description: How to write, return or delegate a PR review, answer review comment
   delete it in a throwaway worktree at that head and run the nearest test
   file through `python3 -I ~/.claude/skills/pr-review/bin/capped-run.py --
   <command>`, which kills it past 120 s or 1 GB: a mutant can loop or
-  read without end.
+  read without end. Run it unmutated first: unless its last `capped-run:
+  exit` line says 0, fix the command before any mutant. That line gives the
+  time and peak memory used; past a limit, narrow the run to the tests
+  covering the line, or raise that limit (`--seconds`, `--mb`; memory within
+  what the machine has free) until it finishes, then set it to twice what it
+  used. Read a mutant run by its last `capped-run: exit` line: 1 to 123 is
+  caught, 0 survived; any other exit, or no such line, is no result.
 - A delegated reviewer, subagent or session, does not delegate, and calls
   the advisor only if the brief says so: its checks are the mutation runs
   and the caller's read of each finding. A finding you cannot settle is a
