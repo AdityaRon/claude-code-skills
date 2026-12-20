@@ -39,6 +39,7 @@ Mutations (run.py --mutate applies each and expects this file to fail):
     return 128`
   no-usage-line-on-kill: capped-run.py: `            print(used(time.monotonic() - start, peak, a), file=sys.stderr)
             return 124` => `            return 124`
+  no-killed-line-on-term: capped-run.py: `killed on signal {signum}` => `stopped on signal {signum}`
   no-usage-line-on-term: capped-run.py: `        print(used(time.monotonic() - start, peak, a), file=sys.stderr)
         sys.exit` => `        sys.exit`
 """
@@ -267,6 +268,7 @@ class CappedRunTest(unittest.TestCase):
         p.send_signal(signal.SIGTERM)
         _out, err = p.communicate(timeout=10)
         self.assertEqual(p.returncode, 143)
+        self.assertIn("capped-run: killed on signal 15: sh -c", err)
         self.assertRegex((err.splitlines() or [""])[-1], r"^capped-run: used \d+\.\d of 120 s, ")
         self.assertTrue(gone(int(self.pidfile.read_text())), "the command outlived a TERM to capped-run")
 

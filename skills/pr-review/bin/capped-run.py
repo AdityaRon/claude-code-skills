@@ -29,11 +29,14 @@ on stderr the seconds the run took and the most memory one of the 0.2 s reads sa
 each against its limit: `capped-run: used 41.2 of 120 s, peak 812 of 1024 MB`, or
 `memory not read` when no read saw a process of the run. A peak between two reads
 is missed, and a process the run never saw (above) can write after this line, so
-find it by its prefix. Run a test unmutated first; set a limit it hits from this.
+take the last line with its prefix. Run a test unmutated first; set a limit it hits
+from this.
 
 Exit status: the command's own, 128+N if a signal N killed it; 124 past the
 time limit, 125 past the memory limit, each with a line on stderr saying which;
-127 if it cannot start; 2 for a usage error. macOS does not enforce RLIMIT_AS,
+128+N, with a `capped-run: killed on signal N` line, when a TERM, INT or HUP to
+capped-run itself (an outer timeout) stops the run; 127 if it cannot start; 2 for
+a usage error. macOS does not enforce RLIMIT_AS,
 so a limit set with ulimit -v is not enough there.
 """
 import argparse
@@ -154,6 +157,7 @@ def main(argv):
 
     def stop(signum, _frame):
         kill_run(run)
+        print(f'capped-run: killed on signal {signum}: {" ".join(cmd)}', file=sys.stderr)
         print(used(time.monotonic() - start, peak, a), file=sys.stderr)
         sys.exit(128 + signum)
 
