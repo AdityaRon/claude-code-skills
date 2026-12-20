@@ -13,7 +13,7 @@ Mutations (run.py --mutate applies each and expects this file to fail):
   parent-link-dropped: capped-run.py: `if pid not in pids and ppid in pids:` => `if False:`
   run-not-killed: capped-run.py: `    signal_each(alive(run, processes()), signal.SIGKILL)` => `    pass`
   run-left-at-end: capped-run.py: `    kill_run(run)
-    return 128` => `    return 128`
+    print(used(` => `    print(used(`
   own-session: capped-run.py: `p = subprocess.Popen(cmd)` => `p = subprocess.Popen(cmd, start_new_session=True)`
   signal-status-raw: capped-run.py: `return 128 - p.returncode if p.returncode < 0 else p.returncode` => `return p.returncode`
   no-usage-check: capped-run.py: `if not cmd or not 0 < a.seconds < float('inf') or a.mb <= 0:` => `if not cmd:`
@@ -31,7 +31,12 @@ Mutations (run.py --mutate applies each and expects this file to fail):
   zero-as-not-read: capped-run.py: `if peak_kb is None else` => `if not peak_kb else`
   start-not-set: capped-run.py: `start, peak = time.monotonic(), None` => `start, peak = 0, None`
   no-usage-line: capped-run.py: `    print(used(time.monotonic() - start, peak, a), file=sys.stderr)
-    kill_run(run)` => `    kill_run(run)`
+    return 128` => `    return 128`
+  usage-line-before-kill: capped-run.py: `    kill_run(run)
+    print(used(time.monotonic() - start, peak, a), file=sys.stderr)
+    return 128` => `    print(used(time.monotonic() - start, peak, a), file=sys.stderr)
+    kill_run(run)
+    return 128`
   no-usage-line-on-kill: capped-run.py: `            print(used(time.monotonic() - start, peak, a), file=sys.stderr)
             return 124` => `            return 124`
   no-usage-line-on-term: capped-run.py: `        print(used(time.monotonic() - start, peak, a), file=sys.stderr)
@@ -134,6 +139,15 @@ class CappedRunTest(unittest.TestCase):
         self.assertEqual((m[2], m[4]), ("120", "1024"))
         self.assertGreaterEqual(int(m[3]), 190, "the peak is the most read, not the last")
         self.assertTrue(2.0 <= float(m[1]) <= took, (m[1], took))
+
+    def test_the_line_comes_after_a_left_childs_output(self):
+        # A child left writing to stderr (a daemon a suite started) is killed first.
+        p, took = capped("--", "sh", "-c", f"while :; do echo child >&2; done & echo $! > {self.pidfile}; sleep 0.5",
+                         timeout=30)
+        self.assertEqual(p.returncode, 0)
+        self.assertIn("child", p.stderr)
+        self.assertRegex((p.stderr.splitlines() or [""])[-1], r"^capped-run: used \d+\.\d of 120 s, peak \d+ of 1024 MB$")
+        self.assertTrue(gone(int(self.pidfile.read_text())), "the writing child outlived the command")
 
     def test_memory_not_read_when_no_read_saw_the_run(self):
         mod = load()

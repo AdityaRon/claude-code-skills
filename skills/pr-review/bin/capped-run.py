@@ -172,8 +172,8 @@ def main(argv):
             print(used(time.monotonic() - start, peak, a), file=sys.stderr)
             return 124 if why.startswith('past') else 125
         time.sleep(POLL)
-    print(used(time.monotonic() - start, peak, a), file=sys.stderr)
     kill_run(run)
+    print(used(time.monotonic() - start, peak, a), file=sys.stderr)
     return 128 - p.returncode if p.returncode < 0 else p.returncode
 
 
