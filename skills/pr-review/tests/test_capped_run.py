@@ -136,7 +136,7 @@ class CappedRunTest(unittest.TestCase):
         self.assertIsNotNone(m, p.stderr)
         self.assertEqual((m[1], m[3], m[5]), ("0", "120", "1024"))
         self.assertGreaterEqual(int(m[4]), 190, "the peak is the most read, not the last")
-        self.assertTrue(2.0 <= float(m[2]) <= took, (m[2], took))
+        self.assertTrue(2.0 <= float(m[2]) <= took + 0.05, (m[2], took))   # printed to 0.1 s
 
     def test_memory_not_read_when_no_read_saw_the_run(self):
         mod = load()
