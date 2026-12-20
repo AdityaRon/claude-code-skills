@@ -27,7 +27,7 @@ no measurement of its own.
 | calls held by prompts then approved | docs/permission-friction.md: which guard asked, and which asks are policy calls for the owner |
 | slowest Bash guard p95 | `bash doctor.sh --latency`, in the harness clone |
 | job folders on disk | `python3 ~/.claude/disk-space.py prune` (a listing; only `--apply` deletes) |
-| the advisor, share of spend | its line says who calls it, how often, and the fresh tokens a call. The working agreement no longer calls it (Claude Code turns it off on 2027-01-05), so a share above 0 means it is still on somewhere: `advisorModel` in a user, project or managed settings file, or `CLAUDE_CODE_ENABLE_DEPRECATED_ADVISOR` set; removing those ends the calls |
+| the advisor, share of spend | its line says who calls it, how often, and the fresh tokens a call. The working agreement no longer calls it (Claude Code turns it off on 2027-01-05), so a share above 0 means it is still on somewhere: `advisorModel` in any settings file (`settings.local.json` included), `CLAUDE_CODE_ENABLE_DEPRECATED_ADVISOR` set, or a session started before they were removed; removing them ends the calls in sessions started after |
 | subagents, share of spend | `python3 ~/.claude/spend-report.py` names the costliest subagents; docs/guards.md, `subagent-cache-guard`: gaps past a subagent's 5-minute cache |
 | memory index | the memory-archive skill |
 
