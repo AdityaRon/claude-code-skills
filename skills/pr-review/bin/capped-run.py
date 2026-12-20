@@ -24,11 +24,12 @@ a read and a signal, or within the start time's resolution (1 s from ps on macOS
 could be signalled. If this script alone is killed with SIGKILL, the run goes on:
 kill the caller's process group instead, which holds both.
 
-Its last line on stderr, once the command has started, gives the seconds the run
-took and the most memory one of the 0.2 s reads saw, each against its limit:
-`capped-run: used 41.2 of 120 s, peak 812 of 1024 MB`, or `memory not read` when
-no read saw a process of the run. A peak between two reads is missed. Run a test
-unmutated first, and set a limit it hits from this line.
+Once the command has started, and after the run's processes are killed, it prints
+on stderr the seconds the run took and the most memory one of the 0.2 s reads saw,
+each against its limit: `capped-run: used 41.2 of 120 s, peak 812 of 1024 MB`, or
+`memory not read` when no read saw a process of the run. A peak between two reads
+is missed, and a process the run never saw (above) can write after this line, so
+find it by its prefix. Run a test unmutated first; set a limit it hits from this.
 
 Exit status: the command's own, 128+N if a signal N killed it; 124 past the
 time limit, 125 past the memory limit, each with a line on stderr saying which;

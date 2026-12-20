@@ -1,8 +1,8 @@
 r"""capped-run.py: a command's own status passes through; past the time or memory
 limit every process in the run is killed, with 124 or 125, and so is any left when
-the command ends, a child that called setsid included. The last line on stderr
-gives the time taken and the most memory read, a read of zero included, or says
-memory was not read when no read saw the run. Every child here is bounded
+the command ends, a child that called setsid included. The `used` line on stderr,
+last once a child the run saw is killed, gives the time taken and the most memory
+read, a read of zero included, or says memory was not read when no read saw the run. Every child here is bounded
 on its own (a grower stops at 400 MB, a sleeper at 30 s), so a mutation that drops
 a limit makes a test fail, not the machine. Background children write to
 /dev/null, so a capture pipe they hold cannot make a test wait for them.
