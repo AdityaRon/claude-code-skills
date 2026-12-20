@@ -116,8 +116,8 @@ description: How to write, return or delegate a PR review, answer review comment
   it finishes, then set it to twice what it used. A mutant run with no
   `capped-run: used` line, or a `capped-run: killed` line right before its
   last one, was cut off: it is no result, never caught.
-- A delegated reviewer, subagent or session, does not delegate, and calls
-  the advisor only if the brief says so: its checks are the mutation runs
+- A delegated reviewer, subagent or session, does not delegate and does
+  not call the advisor: its checks are the mutation runs
   and the caller's read of each finding. A finding you cannot settle is a
   `[question]` that says what would settle it.
 - Delegating: say who the review is for (approver or author) and give the
