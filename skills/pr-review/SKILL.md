@@ -113,9 +113,9 @@ description: How to write, return or delegate a PR review, answer review comment
   line on stderr gives the time and peak memory used. If that run hits a
   limit, narrow it to the tests covering the line, or raise that limit
   (`--seconds`, `--mb`; memory within what the machine has free) until
-  it finishes, then set it to twice what it used. A mutant run with no
-  `capped-run: used` line, or a `capped-run: killed` line right before its
-  last one, was cut off: it is no result, never caught.
+  it finishes, then set it to twice what it used. A mutant run is caught on
+  exit 1 to 123 and survived on 0, each only with a last `capped-run: used`
+  line not right after a `capped-run: killed` line; else it is no result.
 - A delegated reviewer, subagent or session, does not delegate, and calls
   the advisor only if the brief says so: its checks are the mutation runs
   and the caller's read of each finding. A finding you cannot settle is a

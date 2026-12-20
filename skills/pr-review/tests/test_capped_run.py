@@ -46,6 +46,9 @@ Mutations (run.py --mutate applies each and expects this file to fail):
   early-term-only: capped-run.py: `    for s in kept:
         signal.signal(s, lambda` => `    for s in (signal.SIGTERM,):
         signal.signal(s, lambda`
+  stop-on-ignored: capped-run.py: `    for s in kept:
+        signal.signal(s, stop)` => `    for s in SIGNALS:
+        signal.signal(s, stop)`
   ignored-taken: capped-run.py: `kept = [s for s in SIGNALS if signal.getsignal(s) != signal.SIG_IGN]` => `kept = list(SIGNALS)`
   no-killed-line-on-term: capped-run.py: `killed on signal {signum}` => `stopped on signal {signum}`
   no-usage-line-on-term: capped-run.py: `        print(used(time.monotonic() - start, peak, a), file=sys.stderr)
@@ -332,6 +335,24 @@ class CappedRunTest(unittest.TestCase):
                 self.assertEqual(cm.exception.code, 128 + sig)
                 self.assertIn(f"capped-run: killed on signal {int(sig)}: true", err.getvalue())
                 self.assertTrue(gone(int(self.pidfile.read_text())), f"the command outlived a {sig.name} during its start")
+
+    def test_capped_run_itself_keeps_an_ignored_hup_ignored(self):
+        def ignore_hup():
+            default_signals()
+            signal.signal(signal.SIGHUP, signal.SIG_IGN)
+        p = subprocess.Popen([sys.executable, str(SCRIPT), "--", "sh", "-c", f"echo $$ > {self.pidfile}; sleep 1"],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, preexec_fn=ignore_hup)
+        end = time.monotonic() + 5
+        while not (self.pidfile.exists() and self.pidfile.read_text().strip()) and time.monotonic() < end:
+            time.sleep(0.05)
+        p.send_signal(signal.SIGHUP)
+        try:
+            _out, err = p.communicate(timeout=15)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            _out, err = p.communicate()
+        self.assertEqual(p.returncode, 0, err)
+        self.assertNotIn("capped-run: killed", err)
 
     def test_a_signal_ignored_at_the_start_stays_ignored(self):
         # As under nohup: capped-run leaves HUP ignored, so the command inherits it ignored.
