@@ -151,15 +151,17 @@ def main(argv):
     except OSError as e:
         print(f'capped-run: cannot start {cmd[0]}: {e.strerror}', file=sys.stderr)
         return 127
-    procs = processes()
-    run = {(p.pid, procs[p.pid][2])} if p.pid in procs else set()
+    run = set()
 
     def stop(signum, _frame):
         kill_run(run)
+        p.kill()   # the command itself, when the signal comes before the first read below
         sys.exit(128 + signum)
 
     for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(s, stop)
+    procs = processes()
+    run = {(p.pid, procs[p.pid][2])} if p.pid in procs else set()
     deadline = time.monotonic() + a.seconds
     while p.poll() is None:
         kb = grow(run, processes())
