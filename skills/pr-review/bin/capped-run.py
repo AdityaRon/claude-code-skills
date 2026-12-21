@@ -24,11 +24,10 @@ a read and a signal, or within the start time's resolution (1 s from ps on macOS
 could be signalled. If this script alone is killed with SIGKILL, the run goes on:
 kill the caller's process group instead, which holds both. A server or daemon the
 command hands its work to (a Bazel server, a Gradle daemon, Bazel started by a
-script) is not in the run: its memory is not counted and no limit stops it. So a
-command that starts with bazel or bazelisk is refused unless its first argument is
---batch, which runs Bazel with no server, and no other argument is --batch or
---nobatch (with or without a value), a test's own included. Under another name
-(bazelisk-darwin-arm64 as downloaded) it is not checked.
+script) is not in the run: its memory is not counted and no limit stops it. So when
+a command starts with bazel or bazelisk and has no --batch argument (--batch runs
+Bazel with no server), its exit line ends `, bazel server not counted`: the peak
+and --mb do not cover the server. The check reads names only.
 
 Once the command has started it ends on one line on stderr, printed after the
 run's processes are killed: `capped-run: exit 1, used 41.2 of 120 s, peak 812 of
@@ -41,8 +40,7 @@ set a limit it hits from this line.
 
 Exit status: the command's own, 128+N if a signal N killed it; 124 past the
 time limit, 125 past the memory limit, each with a line on stderr saying which;
-127 if it cannot start; 2 for a usage error or a refused bazel command, with no
-`capped-run: exit` line. macOS does not enforce RLIMIT_AS,
+127 if it cannot start; 2 for a usage error. macOS does not enforce RLIMIT_AS,
 so a limit set with ulimit -v is not enough there.
 """
 import argparse
@@ -139,7 +137,7 @@ def kill_run(run):
 def used(status, seconds, peak_kb, a):
     """The line a run ends on: its exit status, time and most memory read, against the limits."""
     mem = 'memory not read' if peak_kb is None else f'peak {peak_kb // 1024} of {a.mb} MB'
-    return f'capped-run: exit {status}, used {seconds:.1f} of {a.seconds:g} s, {mem}'
+    return f'capped-run: exit {status}, used {seconds:.1f} of {a.seconds:g} s, {mem}{getattr(a, "note", "")}'
 
 
 def main(argv):
@@ -152,15 +150,8 @@ def main(argv):
     if not cmd or not 0 < a.seconds < float('inf') or a.mb <= 0:
         ap.print_usage(sys.stderr)
         return 2
-    if os.path.basename(cmd[0]) in ('bazel', 'bazelisk'):
-        # One shape only, read without parsing: Bazel takes the word after a startup
-        # option written without `=` as its value, so where its options end is not
-        # known here. --batch first, and no other --batch or --nobatch anywhere.
-        others = [w for w in cmd[2:] if w.split('=')[0] in ('--batch', '--nobatch')]
-        if cmd[1:2] != ['--batch'] or others:
-            print("capped-run: bazel's server is outside the run; run it as: bazel --batch test ..., "
-                  "with no other --batch or --nobatch", file=sys.stderr)
-            return 2
+    server = os.path.basename(cmd[0]) in ('bazel', 'bazelisk') and '--batch' not in cmd
+    a.note = ', bazel server not counted' if server else ''   # a note, never a refusal
     start, peak = time.monotonic(), None
     try:
         p = subprocess.Popen(cmd)

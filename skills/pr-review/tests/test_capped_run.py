@@ -37,12 +37,10 @@ Mutations (run.py --mutate applies each and expects this file to fail):
   no-usage-line-on-kill: capped-run.py: `            print(used(rc, time.monotonic() - start, peak, a), file=sys.stderr)
             return rc` => `            return rc`
   status-not-in-line: capped-run.py: `return f'capped-run: exit {status}, used` => `return f'capped-run: exit 0, used`
-  bazel-not-refused: capped-run.py: `if cmd[1:2] != ['--batch'] or others:` => `if False:`
-  batch-refused: capped-run.py: `if cmd[1:2] != ['--batch'] or others:` => `if True:`
-  batch-optional: capped-run.py: `cmd[1:2] != ['--batch'] or others` => `others`
-  others-ignored: capped-run.py: ` or others:` => `:`
-  flag-value-not-read: capped-run.py: `w.split('=')[0] in` => `w in`
-  bazel-path-not-read: capped-run.py: `if os.path.basename(cmd[0]) in` => `if cmd[0] in`
+  never-noted: capped-run.py: `and '--batch' not in cmd` => `and False`
+  batch-noted: capped-run.py: ` and '--batch' not in cmd` => ``
+  bazel-path-not-read: capped-run.py: `os.path.basename(cmd[0]) in ('bazel'` => `cmd[0] in ('bazel'`
+  note-not-printed: capped-run.py: `{mem}{getattr(a, "note", "")}'` => `{mem}'`
 """
 from __future__ import annotations
 
@@ -293,9 +291,10 @@ class CappedRunTest(unittest.TestCase):
         p, _ = capped("--", "sh", "-c", "kill -9 $$")
         self.assertEqual(p.returncode, 137)
 
-    def test_bazel_without_batch_is_refused_before_it_starts(self):
-        # Bazel's server detaches from its client, so the run would never see the
-        # test's memory: a work Mac read 74 MB while the server held ~844 MB.
+    def test_bazel_without_batch_runs_with_a_note(self):
+        # Bazel's server detaches from its client, so the run never sees the test's
+        # memory: a work Mac read 74 MB while the server held ~844 MB. The exit line
+        # says so, and the command still runs.
         bindir = Path(self.tmp.name) / "bin"
         bindir.mkdir()
         marker = Path(self.tmp.name) / "ran"
@@ -304,24 +303,15 @@ class CappedRunTest(unittest.TestCase):
             exe.write_text(f'#!/bin/sh\necho "$@" >> {shlex.quote(str(marker))}\n')
             exe.chmod(0o755)
         env = {**os.environ, "PATH": f"{bindir}{os.pathsep}{os.environ.get('PATH', '')}"}
-        # Only `bazel --batch ...` runs, with no other --batch or --nobatch: after
-        # `--output_base` (no `=`) a word is that option's value, so where Bazel's startup
-        # options end is not read here, and a --nobatch past a value would undo --batch.
-        for command in (["bazel", "test", "//x"], ["bazelisk", "test", "//x"], [str(bindir / "bazel"), "test", "//x"],
-                        ["bazel", "test", "//x", "--", "--batch"], ["bazel", "run", "--batch", "//x"],
-                        ["bazel", "--output_base", "--batch", "test", "//x"],
-                        ["bazel", "--batch", "--nobatch", "test", "//x"],
-                        ["bazel", "--batch", "--output_base", "/o", "--nobatch", "test", "//x"],
-                        ["bazel", "--batch", "--batch=false", "test", "//x"]):
+        line = r"capped-run: exit 0, used \d+\.\d of 120 s, (peak \d+ of 1024 MB|memory not read)"
+        for command, note in ((["bazel", "test", "//x"], True), (["bazelisk", "test", "//x"], True),
+                              ([str(bindir / "bazel"), "test", "//x"], True), (["bazel", "--batch", "test", "//x"], False)):
             with self.subTest(command=command):
                 p, _ = capped("--", *command, env=env)
-                self.assertEqual(p.returncode, 2, p.stderr)
-                self.assertIn("bazel --batch test", p.stderr)
-                self.assertNotIn("capped-run: exit", p.stderr, "a refused run reads as no result")
-        self.assertFalse(marker.exists(), "a refused bazel command never starts")
-        p, _ = capped("--", "bazel", "--batch", "--output_base=/o", "--batch_cpu_scheduling", "test", "//x", env=env)
-        self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertEqual(marker.read_text(), "--batch --output_base=/o --batch_cpu_scheduling test //x\n")
+                self.assertEqual(p.returncode, 0, p.stderr)
+                last = (p.stderr.splitlines() or [""])[-1]
+                self.assertRegex(last, "^" + line + (", bazel server not counted" if note else "") + "$")
+        self.assertEqual(marker.read_text(), "test //x\n" * 3 + "--batch test //x\n", "every command ran")
 
     def test_usage_errors_exit_2(self):
         for args in ([], ["--"], ["--seconds", "0", "--", "true"], ["--seconds", "nan", "--", "true"],
