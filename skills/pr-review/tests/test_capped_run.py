@@ -37,10 +37,11 @@ Mutations (run.py --mutate applies each and expects this file to fail):
   no-usage-line-on-kill: capped-run.py: `            print(used(rc, time.monotonic() - start, peak, a), file=sys.stderr)
             return rc` => `            return rc`
   status-not-in-line: capped-run.py: `return f'capped-run: exit {status}, used` => `return f'capped-run: exit 0, used`
-  bazel-not-refused: capped-run.py: `if modes[-1:] != ['--batch']:` => `if False:`
-  batch-refused: capped-run.py: `if modes[-1:] != ['--batch']:` => `if True:`
-  batch-anywhere: capped-run.py: `itertools.takewhile(lambda w: w.startswith('-'), cmd[1:])` => `cmd[1:]`
-  nobatch-ignored: capped-run.py: `if w in ('--batch', '--nobatch')]` => `if w == '--batch']`
+  bazel-not-refused: capped-run.py: `if startup[:1] != ['--batch'] or '--nobatch' in startup:` => `if False:`
+  batch-refused: capped-run.py: `if startup[:1] != ['--batch'] or '--nobatch' in startup:` => `if True:`
+  batch-not-first: capped-run.py: `startup[:1] != ['--batch']` => `'--batch' not in startup`
+  nobatch-ignored: capped-run.py: ` or '--nobatch' in startup:` => `:`
+  nobatch-anywhere: capped-run.py: `itertools.takewhile(lambda w: w.startswith('-'), cmd[1:])` => `cmd[1:]`
   bazel-path-not-read: capped-run.py: `if os.path.basename(cmd[0]) in` => `if cmd[0] in`
 """
 from __future__ import annotations
@@ -303,10 +304,12 @@ class CappedRunTest(unittest.TestCase):
             exe.write_text(f'#!/bin/sh\necho "$@" >> {shlex.quote(str(marker))}\n')
             exe.chmod(0o755)
         env = {**os.environ, "PATH": f"{bindir}{os.pathsep}{os.environ.get('PATH', '')}"}
-        # --batch counts only as a startup option, before the command word, and a
-        # later --nobatch undoes it: after the word it is the test's own argument.
+        # --batch counts only as the first word: after the command word it is the test's
+        # own argument, and after `--output_base` (no `=`) it is that option's value.
+        # A --nobatch among the startup options undoes it; after the command word it is not one.
         for command in (["bazel", "test", "//x"], ["bazelisk", "test", "//x"], [str(bindir / "bazel"), "test", "//x"],
                         ["bazel", "test", "//x", "--", "--batch"], ["bazel", "run", "--batch", "//x"],
+                        ["bazel", "--output_base", "--batch", "test", "//x"],
                         ["bazel", "--batch", "--nobatch", "test", "//x"]):
             with self.subTest(command=command):
                 p, _ = capped("--", *command, env=env)
@@ -314,9 +317,9 @@ class CappedRunTest(unittest.TestCase):
                 self.assertIn("bazel --batch test", p.stderr)
                 self.assertNotIn("capped-run: exit", p.stderr, "a refused run reads as no result")
         self.assertFalse(marker.exists(), "a refused bazel command never starts")
-        p, _ = capped("--", "bazel", "--output_base=/o", "--batch", "test", "//x", env=env)
+        p, _ = capped("--", "bazel", "--batch", "--output_base=/o", "test", "//x", "--", "--nobatch", env=env)
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertEqual(marker.read_text(), "--output_base=/o --batch test //x\n")
+        self.assertEqual(marker.read_text(), "--batch --output_base=/o test //x -- --nobatch\n")
 
     def test_usage_errors_exit_2(self):
         for args in ([], ["--"], ["--seconds", "0", "--", "true"], ["--seconds", "nan", "--", "true"],

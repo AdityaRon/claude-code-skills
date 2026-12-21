@@ -25,10 +25,10 @@ could be signalled. If this script alone is killed with SIGKILL, the run goes on
 kill the caller's process group instead, which holds both. A server or daemon the
 command hands its work to (a Bazel server, a Gradle daemon, Bazel started by a
 script) is not in the run: its memory is not counted and no limit stops it. So a
-command that starts with bazel or bazelisk is refused unless --batch is among its
-startup options (before the command word, not undone by a later --nobatch), which
-runs Bazel with no server. Under another name (bazelisk-darwin-arm64 as
-downloaded) it is not checked.
+command that starts with bazel or bazelisk is refused unless its first argument is
+--batch, which runs Bazel with no server, and no --nobatch is among its startup
+options. Under another name (bazelisk-darwin-arm64 as downloaded) it is not
+checked.
 
 Once the command has started it ends on one line on stderr, printed after the
 run's processes are killed: `capped-run: exit 1, used 41.2 of 120 s, peak 812 of
@@ -154,10 +154,12 @@ def main(argv):
         ap.print_usage(sys.stderr)
         return 2
     if os.path.basename(cmd[0]) in ('bazel', 'bazelisk'):
-        # Startup options come before the command word; the last of --batch and --nobatch wins.
-        modes = [w for w in itertools.takewhile(lambda w: w.startswith('-'), cmd[1:]) if w in ('--batch', '--nobatch')]
-        if modes[-1:] != ['--batch']:
-            print("capped-run: bazel's server is outside the run; use: bazel --batch test ...", file=sys.stderr)
+        # --batch first: after a startup option written without `=`, Bazel reads the
+        # next word as that option's value. Startup options end at the command word.
+        startup = list(itertools.takewhile(lambda w: w.startswith('-'), cmd[1:]))
+        if startup[:1] != ['--batch'] or '--nobatch' in startup:
+            print("capped-run: bazel's server is outside the run; put --batch first: bazel --batch test ...",
+                  file=sys.stderr)
             return 2
     start, peak = time.monotonic(), None
     try:
