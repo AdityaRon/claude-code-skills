@@ -108,7 +108,8 @@ description: How to write, return or delegate a PR review, answer review comment
   it held under. For each branch or mapping a test is said to cover,
   delete it in a throwaway worktree at that head and run the nearest test
   file through `python3 -I ~/.claude/skills/pr-review/bin/capped-run.py --
-  <command>`, which kills it past 120 s or 1 GB: a mutant can loop or
+  <command>` (Bazel: `bazel --batch test`, else its server is outside the
+  limits), which kills it past 120 s or 1 GB: a mutant can loop or
   read without end. Run it unmutated first: unless its last `capped-run:
   exit` line says 0, fix the command before any mutant. That line gives the
   time and peak memory used; past a limit, narrow the run to the tests

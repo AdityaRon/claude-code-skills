@@ -22,7 +22,11 @@ before it is seen; memory shared after a fork, counted once per process, so a ru
 can be killed early, never late; on Linux, memory swapped out; and a pid the system reuses in the instant between
 a read and a signal, or within the start time's resolution (1 s from ps on macOS),
 could be signalled. If this script alone is killed with SIGKILL, the run goes on:
-kill the caller's process group instead, which holds both.
+kill the caller's process group instead, which holds both. A server or daemon the
+command hands its work to (a Bazel server, a Gradle daemon, Bazel started by a
+script) is not in the run: its memory is not counted and no limit stops it. So a
+command that starts with bazel or bazelisk is refused without --batch, which runs
+Bazel with no server.
 
 Once the command has started it ends on one line on stderr, printed after the
 run's processes are killed: `capped-run: exit 1, used 41.2 of 120 s, peak 812 of
@@ -35,7 +39,8 @@ set a limit it hits from this line.
 
 Exit status: the command's own, 128+N if a signal N killed it; 124 past the
 time limit, 125 past the memory limit, each with a line on stderr saying which;
-127 if it cannot start; 2 for a usage error. macOS does not enforce RLIMIT_AS,
+127 if it cannot start; 2 for a usage error or a refused bazel command, with no
+`capped-run: exit` line. macOS does not enforce RLIMIT_AS,
 so a limit set with ulimit -v is not enough there.
 """
 import argparse
@@ -144,6 +149,9 @@ def main(argv):
     cmd = a.command[1:] if a.command[:1] == ['--'] else a.command
     if not cmd or not 0 < a.seconds < float('inf') or a.mb <= 0:
         ap.print_usage(sys.stderr)
+        return 2
+    if os.path.basename(cmd[0]) in ('bazel', 'bazelisk') and '--batch' not in cmd:
+        print("capped-run: bazel's server is outside the run; use: bazel --batch test ...", file=sys.stderr)
         return 2
     start, peak = time.monotonic(), None
     try:

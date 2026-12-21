@@ -37,6 +37,9 @@ Mutations (run.py --mutate applies each and expects this file to fail):
   no-usage-line-on-kill: capped-run.py: `            print(used(rc, time.monotonic() - start, peak, a), file=sys.stderr)
             return rc` => `            return rc`
   status-not-in-line: capped-run.py: `return f'capped-run: exit {status}, used` => `return f'capped-run: exit 0, used`
+  bazel-not-refused: capped-run.py: `and '--batch' not in cmd:` => `and False:`
+  batch-refused: capped-run.py: `and '--batch' not in cmd:` => `and True:`
+  bazel-path-not-read: capped-run.py: `if os.path.basename(cmd[0]) in` => `if cmd[0] in`
 """
 from __future__ import annotations
 
@@ -46,6 +49,7 @@ import importlib.util
 import io
 import os
 import re
+import shlex
 import signal
 import subprocess
 import sys
@@ -76,9 +80,9 @@ def load():
     return mod
 
 
-def capped(*args, timeout=90):
+def capped(*args, timeout=90, env=None):
     t = time.monotonic()
-    p = subprocess.run([sys.executable, str(SCRIPT), *args], capture_output=True, text=True, timeout=timeout)
+    p = subprocess.run([sys.executable, str(SCRIPT), *args], capture_output=True, text=True, timeout=timeout, env=env)
     return p, time.monotonic() - t
 
 
@@ -285,6 +289,28 @@ class CappedRunTest(unittest.TestCase):
     def test_a_signal_kill_reads_as_128_plus_n(self):
         p, _ = capped("--", "sh", "-c", "kill -9 $$")
         self.assertEqual(p.returncode, 137)
+
+    def test_bazel_without_batch_is_refused_before_it_starts(self):
+        # Bazel's server detaches from its client, so the run would never see the
+        # test's memory: a work Mac read 74 MB while the server held ~844 MB.
+        bindir = Path(self.tmp.name) / "bin"
+        bindir.mkdir()
+        marker = Path(self.tmp.name) / "ran"
+        for name in ("bazel", "bazelisk"):
+            exe = bindir / name
+            exe.write_text(f'#!/bin/sh\necho "$@" >> {shlex.quote(str(marker))}\n')
+            exe.chmod(0o755)
+        env = {**os.environ, "PATH": f"{bindir}{os.pathsep}{os.environ.get('PATH', '')}"}
+        for command in ("bazel", "bazelisk", str(bindir / "bazel")):
+            with self.subTest(command=command):
+                p, _ = capped("--", command, "test", "//x", env=env)
+                self.assertEqual(p.returncode, 2, p.stderr)
+                self.assertIn("bazel --batch test", p.stderr)
+                self.assertNotIn("capped-run: exit", p.stderr, "a refused run reads as no result")
+        self.assertFalse(marker.exists(), "a refused bazel command never starts")
+        p, _ = capped("--", "bazel", "--batch", "test", "//x", env=env)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(marker.read_text(), "--batch test //x\n")
 
     def test_usage_errors_exit_2(self):
         for args in ([], ["--"], ["--seconds", "0", "--", "true"], ["--seconds", "nan", "--", "true"],
