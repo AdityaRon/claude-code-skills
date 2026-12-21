@@ -37,6 +37,10 @@ Mutations (run.py --mutate applies each and expects this file to fail):
   no-usage-line-on-kill: capped-run.py: `            print(used(rc, time.monotonic() - start, peak, a), file=sys.stderr)
             return rc` => `            return rc`
   status-not-in-line: capped-run.py: `return f'capped-run: exit {status}, used` => `return f'capped-run: exit 0, used`
+  never-noted: capped-run.py: `and '--batch' not in cmd` => `and False`
+  batch-noted: capped-run.py: ` and '--batch' not in cmd` => ``
+  bazel-path-not-read: capped-run.py: `os.path.basename(cmd[0]) in ('bazel'` => `cmd[0] in ('bazel'`
+  note-not-printed: capped-run.py: `{mem}{getattr(a, "note", "")}'` => `{mem}'`
 """
 from __future__ import annotations
 
@@ -46,6 +50,7 @@ import importlib.util
 import io
 import os
 import re
+import shlex
 import signal
 import subprocess
 import sys
@@ -76,9 +81,9 @@ def load():
     return mod
 
 
-def capped(*args, timeout=90):
+def capped(*args, timeout=90, env=None):
     t = time.monotonic()
-    p = subprocess.run([sys.executable, str(SCRIPT), *args], capture_output=True, text=True, timeout=timeout)
+    p = subprocess.run([sys.executable, str(SCRIPT), *args], capture_output=True, text=True, timeout=timeout, env=env)
     return p, time.monotonic() - t
 
 
@@ -285,6 +290,28 @@ class CappedRunTest(unittest.TestCase):
     def test_a_signal_kill_reads_as_128_plus_n(self):
         p, _ = capped("--", "sh", "-c", "kill -9 $$")
         self.assertEqual(p.returncode, 137)
+
+    def test_bazel_without_batch_runs_with_a_note(self):
+        # Bazel's server detaches from its client, so the run never sees the test's
+        # memory: a work Mac read 74 MB while the server held 843,632 KB RSS. The exit line
+        # says so, and the command still runs.
+        bindir = Path(self.tmp.name) / "bin"
+        bindir.mkdir()
+        marker = Path(self.tmp.name) / "ran"
+        for name in ("bazel", "bazelisk"):
+            exe = bindir / name
+            exe.write_text(f'#!/bin/sh\necho "$@" >> {shlex.quote(str(marker))}\n')
+            exe.chmod(0o755)
+        env = {**os.environ, "PATH": f"{bindir}{os.pathsep}{os.environ.get('PATH', '')}"}
+        line = r"capped-run: exit 0, used \d+\.\d of 120 s, (peak \d+ of 1024 MB|memory not read)"
+        for command, note in ((["bazel", "test", "//x"], True), (["bazelisk", "test", "//x"], True),
+                              ([str(bindir / "bazel"), "test", "//x"], True), (["bazel", "--batch", "test", "//x"], False)):
+            with self.subTest(command=command):
+                p, _ = capped("--", *command, env=env)
+                self.assertEqual(p.returncode, 0, p.stderr)
+                last = (p.stderr.splitlines() or [""])[-1]
+                self.assertRegex(last, "^" + line + (", bazel server not counted" if note else "") + "$")
+        self.assertEqual(marker.read_text(), "test //x\n" * 3 + "--batch test //x\n", "every command ran")
 
     def test_usage_errors_exit_2(self):
         for args in ([], ["--"], ["--seconds", "0", "--", "true"], ["--seconds", "nan", "--", "true"],

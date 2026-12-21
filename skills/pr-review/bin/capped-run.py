@@ -22,7 +22,12 @@ before it is seen; memory shared after a fork, counted once per process, so a ru
 can be killed early, never late; on Linux, memory swapped out; and a pid the system reuses in the instant between
 a read and a signal, or within the start time's resolution (1 s from ps on macOS),
 could be signalled. If this script alone is killed with SIGKILL, the run goes on:
-kill the caller's process group instead, which holds both.
+kill the caller's process group instead, which holds both. A server or daemon the
+command hands its work to (a Bazel server, a Gradle daemon, Bazel started by a
+script) is not in the run: its memory is not counted and no limit stops it. So when
+a command starts with bazel or bazelisk and has no --batch argument (--batch runs
+Bazel with no server), its exit line ends `, bazel server not counted`: the peak
+and --mb do not cover the server. The check reads names only.
 
 Once the command has started it ends on one line on stderr, printed after the
 run's processes are killed: `capped-run: exit 1, used 41.2 of 120 s, peak 812 of
@@ -132,7 +137,7 @@ def kill_run(run):
 def used(status, seconds, peak_kb, a):
     """The line a run ends on: its exit status, time and most memory read, against the limits."""
     mem = 'memory not read' if peak_kb is None else f'peak {peak_kb // 1024} of {a.mb} MB'
-    return f'capped-run: exit {status}, used {seconds:.1f} of {a.seconds:g} s, {mem}'
+    return f'capped-run: exit {status}, used {seconds:.1f} of {a.seconds:g} s, {mem}{getattr(a, "note", "")}'
 
 
 def main(argv):
@@ -145,6 +150,8 @@ def main(argv):
     if not cmd or not 0 < a.seconds < float('inf') or a.mb <= 0:
         ap.print_usage(sys.stderr)
         return 2
+    server = os.path.basename(cmd[0]) in ('bazel', 'bazelisk') and '--batch' not in cmd
+    a.note = ', bazel server not counted' if server else ''   # a note, never a refusal
     start, peak = time.monotonic(), None
     try:
         p = subprocess.Popen(cmd)
