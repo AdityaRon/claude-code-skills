@@ -27,7 +27,7 @@ no measurement of its own.
 | calls held by prompts then approved | docs/permission-friction.md: which guard asked, and which asks are policy calls for the owner |
 | slowest Bash guard p95 | `bash doctor.sh --latency`, in the harness clone |
 | job folders on disk | `python3 ~/.claude/disk-space.py prune` (a listing; only `--apply` deletes) |
-| the advisor, share of spend | its line says who calls it, how often, and the fresh tokens a call. The working agreement no longer calls it, and Claude Code turns it off on 2027-01-05 |
+| the advisor, share of spend | its line says who calls it, how often, and the fresh tokens a call. The working agreement no longer calls it, and Claude Code is retiring it |
 | subagents, share of spend | `python3 ~/.claude/spend-report.py` names the costliest subagents; docs/guards.md, `subagent-cache-guard`: gaps past a subagent's 5-minute cache |
 | memory index | the memory-archive skill |
 
