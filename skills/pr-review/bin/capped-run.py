@@ -26,9 +26,9 @@ kill the caller's process group instead, which holds both. A server or daemon th
 command hands its work to (a Bazel server, a Gradle daemon, Bazel started by a
 script) is not in the run: its memory is not counted and no limit stops it. So a
 command that starts with bazel or bazelisk is refused unless its first argument is
---batch, which runs Bazel with no server, and no --nobatch is among its startup
-options. Under another name (bazelisk-darwin-arm64 as downloaded) it is not
-checked.
+--batch, which runs Bazel with no server, and no other argument is --batch or
+--nobatch (with or without a value), a test's own included. Under another name
+(bazelisk-darwin-arm64 as downloaded) it is not checked.
 
 Once the command has started it ends on one line on stderr, printed after the
 run's processes are killed: `capped-run: exit 1, used 41.2 of 120 s, peak 812 of
@@ -47,7 +47,6 @@ so a limit set with ulimit -v is not enough there.
 """
 import argparse
 import ctypes
-import itertools
 import os
 import signal
 import subprocess
@@ -154,12 +153,13 @@ def main(argv):
         ap.print_usage(sys.stderr)
         return 2
     if os.path.basename(cmd[0]) in ('bazel', 'bazelisk'):
-        # --batch first: after a startup option written without `=`, Bazel reads the
-        # next word as that option's value. Startup options end at the command word.
-        startup = list(itertools.takewhile(lambda w: w.startswith('-'), cmd[1:]))
-        if startup[:1] != ['--batch'] or '--nobatch' in startup:
-            print("capped-run: bazel's server is outside the run; put --batch first: bazel --batch test ...",
-                  file=sys.stderr)
+        # One shape only, read without parsing: Bazel takes the word after a startup
+        # option written without `=` as its value, so where its options end is not
+        # known here. --batch first, and no other --batch or --nobatch anywhere.
+        others = [w for w in cmd[2:] if w.split('=')[0] in ('--batch', '--nobatch')]
+        if cmd[1:2] != ['--batch'] or others:
+            print("capped-run: bazel's server is outside the run; run it as: bazel --batch test ..., "
+                  "with no other --batch or --nobatch", file=sys.stderr)
             return 2
     start, peak = time.monotonic(), None
     try:
