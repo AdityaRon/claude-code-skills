@@ -293,7 +293,7 @@ class CappedRunTest(unittest.TestCase):
 
     def test_bazel_without_batch_runs_with_a_note(self):
         # Bazel's server detaches from its client, so the run never sees the test's
-        # memory: a work Mac read 74 MB while the server held ~844 MB. The exit line
+        # memory: a work Mac read 74 MB while the server held 843,632 KB RSS. The exit line
         # says so, and the command still runs.
         bindir = Path(self.tmp.name) / "bin"
         bindir.mkdir()
