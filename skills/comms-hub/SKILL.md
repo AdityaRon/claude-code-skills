@@ -23,7 +23,10 @@ The tick below reads drafts in that format.
 Beside this file, `~/.claude/skills/comms-hub/setup.md` holds the setup, done
 once per machine, Step 0, and what each file in the state dir holds. At session
 start, and when doctor calls the record old, read its Step 0 and do it before
-the tick.
+the tick. "Step 0" below means that one. Its record, `preflight.json` in the
+state dir (`PY B/hub.py config` prints the dir), holds the tool names and
+`tickets_` values a tick calls recorded: read it when one is not in view, such
+as after a compaction, before treating a tool as missing.
 
 In the commands here and below, `PY` is the interpreter that
 `bash ~/.claude/skills/comms-hub/bin/python.sh` prints and `B` is

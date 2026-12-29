@@ -190,6 +190,7 @@ class Skill:
     tests: dict = field(default_factory=dict)         # test_*.py at the root, every *.py in tests/
     shell_tests: dict = field(default_factory=dict)   # *.test.sh, test_*.sh at the root and in tests/
     tomls: dict = field(default_factory=dict)         # top-level *.toml text
+    docs: dict = field(default_factory=dict)          # top-level *.md text but SKILL.md's
     unread: list = field(default_factory=list)        # code files under the folder the lint did not read
     links: list = field(default_factory=list)         # with --no-exec, links under the folder it did not read through
     not_regular: list = field(default_factory=list)   # with --no-exec, files it did not open: a fifo, socket or device
@@ -286,6 +287,9 @@ def load(root: Path, no_exec: bool = False) -> Skill:
     for p in sorted(root.glob("*.toml")):
         if readable(p):
             sk.tomls[p.name] = p.read_text()
+    for p in sorted(root.glob("*.md")):   # what SKILL.md points at, such as comms-hub's setup.md
+        if p.name != "SKILL.md" and readable(p):
+            sk.docs[p.name] = p.read_text()
     read = {*sk.scripts, *sk.tests, *sk.shell_tests}
     # NOT_READ folders are pruned before the walk goes in: a skill that is its own
     # clone, or holds a .venv, would otherwise cost a stat per file on every lint.
@@ -550,7 +554,7 @@ def check_sql_layers(sk: Skill, opts) -> Result:
 
 def check_no_stored_credentials(sk: Skill, opts) -> Result:
     files = {**sk.scripts, **sk.tests, **sk.shell_tests}
-    files.update({n: s for n, s in sk.tomls.items()})
+    files.update({**sk.tomls, **sk.docs})
     if sk.md is not None:
         files["SKILL.md"] = sk.md
     hits = []
