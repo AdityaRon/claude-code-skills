@@ -86,7 +86,7 @@ reads GitHub and Slack and routes each event to the peer session that owns it.
 It sends Slack for the other sessions: a peer hands it a draft, and it checks
 the draft before sending. A message the user approved in a peer's own session
 goes out from that peer, through the same gate. It never approves a PR or merges someone else's.
-Protocol, prerequisites and config: [SKILL.md](skills/comms-hub/SKILL.md).
+Protocol: [SKILL.md](skills/comms-hub/SKILL.md). Prerequisites, config and state files: [setup.md](skills/comms-hub/setup.md).
 
 ## skill-forge
 

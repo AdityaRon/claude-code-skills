@@ -36,7 +36,7 @@ put() {  # SRC DEST: place it, and record DEST as written by this install
   printf '%s\n' "${2#"$SKILLS"/}" >> "$WROTE"
 }
 
-# A skill's bin/ and *.example.toml go with its SKILL.md, by glob; its tests/
+# A skill's bin/, setup.md and *.example.toml go with its SKILL.md; its tests/
 # stay in the clone. comms-hub reads ~/.config/comms-hub/config.toml, which
 # this installer never creates or touches: it holds names a public repo cannot.
 for skill in "$REPO"/skills/*/; do
@@ -44,6 +44,8 @@ for skill in "$REPO"/skills/*/; do
   name=$(basename "$skill")
   mkdir -p "$SKILLS/$name"
   put "$skill"SKILL.md "$SKILLS/$name/SKILL.md"
+  # What SKILL.md points at and a session reads only when it needs it.
+  if [[ -f "$skill"setup.md ]]; then put "$skill"setup.md "$SKILLS/$name/setup.md"; fi
   for f in "$skill"*.example.toml; do
     if [[ -f "$f" ]]; then put "$f" "$SKILLS/$name/$(basename "$f")"; fi
   done
@@ -76,7 +78,7 @@ for skill in "$REPO"/skills/*/; do
   echo "  ✓ skills/$name"
 done
 if [[ -d "$REPO/skills/comms-hub" && ! -f "${XDG_CONFIG_HOME:-$HOME/.config}/comms-hub/config.toml" ]]; then
-  echo "  ℹ comms-hub is not configured (optional): the Setup section of ~/.claude/skills/comms-hub/SKILL.md"
+  echo "  ℹ comms-hub is not configured (optional): the Setup section of ~/.claude/skills/comms-hub/setup.md"
   echo "     starts with hub.py init, which writes ~/.config/comms-hub/config.toml; then: bash $REPO/doctor.sh --skill comms-hub"
 fi
 # skill-forge reads ~/.config/skill-forge/config.toml (its mask patterns can name
