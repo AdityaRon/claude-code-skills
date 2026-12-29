@@ -31,9 +31,9 @@ printf '%s\n' "$CH_SENTINEL" > "$HOME/.config/comms-hub/config.toml"
 echo "=== a first install: the harness's copy rules, the source's bytes and modes ==="
 OUT=$(bash "$R/install.sh" 2>&1); RC=$?
 [[ $RC == 0 ]] && pass "install exits 0" || fail "install exits 0" "rc=$RC $(tail -5 <<<"$OUT")"
-# What the harness's install.sh copied, read from the tree: SKILL.md, *.example.toml
-# and bin/* of each skill, and of a panel its manifest, hooks/ and types/.
-EXPECT=$( cd "$R/skills" && for f in */SKILL.md */*.example.toml */bin/* */panel/.claude-plugin/plugin.json */panel/hooks/* */panel/types/*; do
+# What the harness's install.sh copied, read from the tree: SKILL.md, setup.md,
+# *.example.toml and bin/* of each skill, and of a panel its manifest, hooks/ and types/.
+EXPECT=$( cd "$R/skills" && for f in */SKILL.md */setup.md */*.example.toml */bin/* */panel/.claude-plugin/plugin.json */panel/hooks/* */panel/types/*; do
             [[ -f "$f" ]] && printf '%s\n' "$f"; done | LC_ALL=C sort )
 GOT=$(cd "$S" && find . -type f | sed 's|^\./||' | LC_ALL=C sort)
 [[ -n "$EXPECT" && "$GOT" == "$EXPECT" ]] && pass "$(wc -l <<<"$GOT" | tr -d ' ') files, exactly the harness's set" \

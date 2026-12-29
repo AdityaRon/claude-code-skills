@@ -17,7 +17,7 @@ cd claude-code-skills
 bash install.sh
 ```
 
-- Each skill's `SKILL.md`, `*.example.toml`, `bin/`, and a panel's manifest,
+- Each skill's `SKILL.md`, `setup.md`, `*.example.toml`, `bin/`, and a panel's manifest,
   `hooks/` and `types/` go to `~/.claude/skills/<name>/`; tests, `forge.toml`
   and `lint-waivers.toml` stay in the clone.
 - skill-forge's `templates/` go to `~/.local/share/skill-forge/templates/`

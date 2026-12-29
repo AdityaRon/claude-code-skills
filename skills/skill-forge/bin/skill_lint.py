@@ -13,7 +13,7 @@
                                             skill-forge config, else 150)
 
 It reads SKILL.md, forge.toml (the skill's manifest; optional), lint-waivers.toml,
-the top-level *.toml, and the scripts and tests in either layout: *.py and *.sh
+the other top-level *.md (for C3 only) and *.toml, and the scripts and tests in either layout: *.py and *.sh
 at the skill root and in bin/ are scripts, test_*.py and *.test.sh there or in
 tests/ are tests. It does not descend into tests/fixtures/ or templates/, which
 hold violations and placeholders on purpose; any other code file is listed as
@@ -190,6 +190,7 @@ class Skill:
     tests: dict = field(default_factory=dict)         # test_*.py at the root, every *.py in tests/
     shell_tests: dict = field(default_factory=dict)   # *.test.sh, test_*.sh at the root and in tests/
     tomls: dict = field(default_factory=dict)         # top-level *.toml text
+    docs: dict = field(default_factory=dict)          # top-level *.md text but SKILL.md's
     unread: list = field(default_factory=list)        # code files under the folder the lint did not read
     links: list = field(default_factory=list)         # with --no-exec, links under the folder it did not read through
     not_regular: list = field(default_factory=list)   # with --no-exec, files it did not open: a fifo, socket or device
@@ -286,6 +287,9 @@ def load(root: Path, no_exec: bool = False) -> Skill:
     for p in sorted(root.glob("*.toml")):
         if readable(p):
             sk.tomls[p.name] = p.read_text()
+    for p in sorted(root.glob("*.md")):   # what SKILL.md points at, such as comms-hub's setup.md
+        if p.name != "SKILL.md" and readable(p) and p.is_file():
+            sk.docs[p.name] = p.read_text(encoding="utf-8", errors="replace")
     read = {*sk.scripts, *sk.tests, *sk.shell_tests}
     # NOT_READ folders are pruned before the walk goes in: a skill that is its own
     # clone, or holds a .venv, would otherwise cost a stat per file on every lint.
@@ -550,7 +554,7 @@ def check_sql_layers(sk: Skill, opts) -> Result:
 
 def check_no_stored_credentials(sk: Skill, opts) -> Result:
     files = {**sk.scripts, **sk.tests, **sk.shell_tests}
-    files.update({n: s for n, s in sk.tomls.items()})
+    files.update({**sk.tomls, **sk.docs})
     if sk.md is not None:
         files["SKILL.md"] = sk.md
     hits = []
