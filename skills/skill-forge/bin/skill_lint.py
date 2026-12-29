@@ -13,7 +13,7 @@
                                             skill-forge config, else 150)
 
 It reads SKILL.md, forge.toml (the skill's manifest; optional), lint-waivers.toml,
-the top-level *.toml, and the scripts and tests in either layout: *.py and *.sh
+the other top-level *.md (for C3 only) and *.toml, and the scripts and tests in either layout: *.py and *.sh
 at the skill root and in bin/ are scripts, test_*.py and *.test.sh there or in
 tests/ are tests. It does not descend into tests/fixtures/ or templates/, which
 hold violations and placeholders on purpose; any other code file is listed as
@@ -288,8 +288,8 @@ def load(root: Path, no_exec: bool = False) -> Skill:
         if readable(p):
             sk.tomls[p.name] = p.read_text()
     for p in sorted(root.glob("*.md")):   # what SKILL.md points at, such as comms-hub's setup.md
-        if p.name != "SKILL.md" and readable(p):
-            sk.docs[p.name] = p.read_text()
+        if p.name != "SKILL.md" and readable(p) and p.is_file():
+            sk.docs[p.name] = p.read_text(encoding="utf-8", errors="replace")
     read = {*sk.scripts, *sk.tests, *sk.shell_tests}
     # NOT_READ folders are pruned before the walk goes in: a skill that is its own
     # clone, or holds a .venv, would otherwise cost a stat per file on every lint.

@@ -365,6 +365,15 @@ class RuleTest(unittest.TestCase):
         self.assertEqual(failing(res), {"C3"})
         self.assertIn("setup.md:1", res["C3"].detail)
 
+    def test_a_file_beside_skill_md_the_lint_cannot_read_does_not_stop_it(self):
+        with Workdir() as root:
+            (root / "NOTES.md").write_bytes(b"caf\xe9 postgres://app:" + b"hunter2@db/x\n")
+            (root / "dir.md").mkdir()
+            (root / "gone.md").symlink_to(root / "nowhere")
+            for no_exec in (False, True):
+                res = skill_lint.lint(root, no_exec=no_exec)
+                self.assertIn("NOTES.md:1", res["C3"].detail)
+
     def test_a_placeholder_password_in_a_url_passes_c3(self):
         with Workdir() as root:
             (root / "SKILL.md").write_text((root / "SKILL.md").read_text() + "\nConnect with postgres://app:$PGPASS@db/x\n")
