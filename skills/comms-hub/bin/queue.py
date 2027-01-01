@@ -419,9 +419,11 @@ def team_request_gone(pr: dict, row: dict, me: str, teams: list[str]) -> str:
     """What to say of a todo logged from a team's request that is no longer on
     its open PR, '' while it may stand. GitHub drops the request once any member
     reviews, a comment included, and also when someone withdraws it, so this
-    says what it saw and the user decides. A request to me keeps the todo mine."""
+    says what it saw and the user decides. A request to me keeps the todo mine,
+    and so does any review of mine: what is left to do is then my own follow-up,
+    which closes as one asked of me by name does."""
     was = set(teams_of(row))
-    if not was or reviewers_unread(pr) or asked_by_name(pr, me):
+    if not was or reviewers_unread(pr) or asked_by_name(pr, me) or my_last_review(pr, me):
         return ""
     still = teams_asked(pr)
     # "?": the team was not readable when it was logged, so any team still asked may be it.
@@ -1051,15 +1053,10 @@ def remember(cfg: dict, emit, details: dict, me: str, route: list[dict], to_revi
             # Only a PR whose asks this scan read: one fetched for its state alone
             # (a todo's extra ref) has no ROUTE rows, which says nothing.
             why = "answered on the PR"
-        elif teams_of(r) and any(hub.is_me(v.get("author"), me) and v.get("state") != "PENDING" and
-                                 ((v.get("commit") or {}).get("oid") or "").startswith(key.rsplit("@", 1)[1])
-                                 for v in pr["reviews"]["nodes"]):
-            why = "you reviewed that head"  # new commits since are a re-look, with its own todo
         elif teams_of(r) and todo_ref(r) in moved:
             why = "new commits: a later todo has it"
         else:
-            # My own re-look is due whatever the team does.
-            ended = todo_ref(r) not in relook and team_request_gone(pr, r, me, cfg["github"]["review_teams"])
+            ended = team_request_gone(pr, r, me, cfg["github"]["review_teams"])
             if ended:
                 # Kept, it is a todo of the user's own: the same key, and no teams to ask about again.
                 gone += [f"{r['id']} {todo_ref(r)}: {ended}",
