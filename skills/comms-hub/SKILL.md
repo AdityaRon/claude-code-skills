@@ -73,6 +73,12 @@ whole context.
      flags, and its review row under Needs you moves to that head, still
      waiting on the user's approval. A review posted at the head any other
      way moves the row at the next scan.
+   - INBOUND is a review asked of me by name, or of a team in
+     `[github] review_teams`, marked `via org/team`. `team-request-gone:` names
+     a todo from a team request no longer on its PR: GitHub drops it once any
+     member reviews, even with a comment. Start no review for it; tell the user
+     what the line says and offer to close it: on a yes run its command, on a
+     no review it.
    - ROUTE is each item on my PRs that asks something: a `[consider]`,
      `[question]`, `[blocking]` or `[do]` tag, a question, or changes
      requested, an approval's body and inline threads included (an approval's
@@ -82,7 +88,8 @@ whole context.
    - The scan logs the tick's GitHub work before you start it, a `todo` row per
      ROUTE item and per review or re-look (`logged:`), so a compaction mid-tick
      resumes from disk: `in-flight:` lists what an earlier tick left, each with
-     its id, what it is and its link. Finish each. The scan closes a todo or a
+     its id, what it is and its link. Finish each but those
+     `team-request-gone:` names. The scan closes a todo or a
      routed row (`with-sessions:`, naming `hub.py returned`) GitHub shows done.
    - `morning-unchecked:` above 0 names scheduled messages that posted with no
      re-gate since the window opened (the machine slept): re-check each claim,
