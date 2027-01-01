@@ -76,9 +76,10 @@ whole context.
    - INBOUND is a review asked of me by name, or of a team in
      `[github] review_teams`, marked `via org/team`. `team-request-gone:` names
      a todo from a team request no longer on its PR: GitHub drops it once any
-     member reviews, even with a comment. Start no review for it; tell the user
-     what the line says and offer to close it: on a yes run its command, on a
-     no review it.
+     member reviews, even with a comment. Start no review for it: tell the user
+     what the line says, ask whether to close or keep it, and run that command.
+     Kept, it stays in `in-flight:` as a review to do, though its PR has left
+     INBOUND.
    - ROUTE is each item on my PRs that asks something: a `[consider]`,
      `[question]`, `[blocking]` or `[do]` tag, a question, or changes
      requested, an approval's body and inline threads included (an approval's

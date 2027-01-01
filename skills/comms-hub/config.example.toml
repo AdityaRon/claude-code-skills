@@ -8,9 +8,9 @@
 login = "CHANGE-ME"            # your GitHub login (gh api user --jq .login); gh must be signed in as it
 owners = ["CHANGE-ME"]         # the orgs or users whose repos are searched: your login, your employer's org
 watch_repos = []               # "owner/name" list WATCHED searches; empty means all of owners
-# Teams whose review requests count as yours, as "org/team-slug", the org in
-# owners: INBOUND lists them marked `via org/team`. Empty: only requests made to
-# you by name. Leave broad teams out, as each PR listed is one this session reviews.
+# Teams you are on whose review requests count as yours, as "org/team-slug", the
+# org in owners: INBOUND lists them marked `via org/team`. Empty: only requests made
+# to you by name. Leave broad teams out, as each PR listed is one this session reviews.
 review_teams = []
 watch_authors = []             # logins whose open PRs you follow, requested or not
 merged_days = 7                # how long a merged PR of yours stays in OUTBOUND

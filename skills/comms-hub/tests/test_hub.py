@@ -21,7 +21,8 @@ Mutations (run.py --mutate applies each and expects this file to fail):
   team-shape-unchecked: hub.py: `if not isinstance(teams, list) or not all(` => `if False and not all(`
   team-outside-owners-ok: hub.py: `    if outside:` => `    if False:`
   team-owner-case: hub.py: `if t.split("/")[0].lower() not in` => `if t.split("/")[0] not in`
-  gh-body-unread: hub.py: `why = ": ".join(x for x in (why[0], _api_errors(p.stdout)) if x)[:300]` => `why = why[0][:300]`
+  gh-body-unread: hub.py: `why = (why[0] + (f": {more}" if more not in why[0] else ""))[:300]` => `why = why[0][:300]`
+  gh-body-twice: hub.py: `if more not in why[0] else ""` => `if more else ""`
   tz-optional: hub.py: `if not q.get("tz"):` => `if False:`
   bad-time-ok: hub.py: `dt.time.fromisoformat(q[k])` => `pass`
   queued-hidden: hub.py: `started = started or "~"  # queued, not started: newer than any run that has` => `pass`
@@ -266,6 +267,7 @@ class GhRunner(unittest.TestCase):
         plain = "gh api rate_limit: gh: Validation Failed (HTTP 422) (tried 2x)"
         self.assertEqual(why('{"errors": [{"message": "no such team"}, {"code": "x"}, "and this"]}'),
                          plain.replace(" (tried", ": no such team; and this (tried"))
+        self.assertEqual(why('{"errors": [{"message": "Validation Failed"}]}'), plain, "said once")
         for body in ("", "<html>", "[]", '{"errors": null}', '{"errors": [7]}', '{"errors": [{"code": "x"}]}'):
             self.assertEqual(why(body), plain, body)
 

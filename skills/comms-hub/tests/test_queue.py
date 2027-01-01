@@ -54,12 +54,23 @@ Mutations (run.py --mutate applies each and expects this file to fail):
   teams-relook-as-mine: queue.py: `return "team" if ref in team_refs else` => `return`
   team-todo-untagged: queue.py: `team = ref in via and ref not in relook` => `team = False`
   team-gone-unsaid: queue.py: `if ended:` => `if False:`
-  team-gone-personal: queue.py: `if not m or any(hub.is_me(a, me) or not` => `if not m or any(not`
-  team-gone-unreadable: queue.py: ` or not (a.get("login") or a.get("combinedSlug")) for a in asked)` => ` for a in asked)`
+  team-gone-personal: queue.py: `["hasNextPage"] or asked_by_name(pr, me)` => `["hasNextPage"]`
+  team-gone-second-page: queue.py: `if (not was or reqs["pageInfo"]["hasNextPage"] or` => `if (not was or`
+  team-gone-unreadable: queue.py: `or any(not (a.get("login") or a.get("combinedSlug")) for a in asked)):` => `):`
   team-gone-other-team: queue.py: `if still & (was | {t.lower() for t in teams})` => `if still & was`
   team-gone-while-asked: queue.py: `if still & (was | {t.lower() for t in teams})` => `if set()`
   team-gone-unknown-team: queue.py: ` or ("?" in was and still):` => `:`
-  team-gone-author-reply: queue.py: `and not hub.is_me(r.get("author"), author)), key=` => `), key=`
+  team-gone-author-reply: queue.py: `and hub.login(r.get("author")) != hub.login(pr.get("author"))` => ``
+  team-gone-bot: queue.py: `if r.get("state") != "PENDING" and not hub.is_bot(r.get("author"))
+                      and hub.login` => `if r.get("state") != "PENDING"
+                      and hub.login`
+  team-gone-old-review: queue.py: `and hub.parse_time(r["submittedAt"]) >= since), key` => `), key`
+  team-gone-first-review: queue.py: `last = reviews[-1] if reviews else None` => `last = reviews[0] if reviews else None`
+  team-kept-asked-again: queue.py: `--detail \"key={key}\" "` => `--detail \"{r['detail']}\" "`
+  team-row-named-as-team: queue.py: `if ref not in details or not asked_by_name(details[ref], me)}` => `}`
+  team-head-reviewed-again: queue.py: `looked |= {ref for ref in team_refs if` => `_ = {ref for ref in team_refs if`
+  team-todo-of-my-review: queue.py: `elif teams_of(r) and my_last_review(pr, me):` => `elif False:`
+  team-todo-per-head: queue.py: `elif teams_of(r) and todo_ref(r) in moved:` => `elif False:`
   relook-still-reviewed: queue.py: `if not last or head in (sha, looked):` => `if not last or sha == head:`
   relook-compare-from-review: queue.py: `since = looked if looked and hub.parse_time(mark.get("at")) > hub.parse_time(last.get("submittedAt")) else sha` => `since = sha`
   relook-still-watched: queue.py: ` or (mark or {}).get("sha") == head:` => `:`
@@ -157,6 +168,7 @@ import importlib.util
 import io
 import json
 import os
+import shlex
 import stat
 import subprocess
 import sys
@@ -198,11 +210,12 @@ def rv(name, state, at, oid="h2", body="a word"):
 
 
 def detail(n, state="OPEN", head="h2", reviews=(), comments=(), threads=(), checks=(), requests=(), draft=False,
-           decision=None, author=ME, more_comments=False, more_thread=False, teams=()):
+           decision=None, author=ME, more_comments=False, more_thread=False, teams=(),
+           more_requests=False):
     return {"number": n, "url": f"https://github.com/acme/app/pull/{n}", "title": f"pr {n}", "state": state,
             "isDraft": draft, "createdAt": OLD, "mergedAt": None, "headRefOid": head, "mergeStateStatus": "CLEAN",
             "reviewDecision": decision, "author": actor(author),
-            "reviewRequests": {"nodes": [{"requestedReviewer": {"__typename": "User", "login": r}} for r in requests]
+            "reviewRequests": {"pageInfo": {"hasNextPage": more_requests}, "nodes": [{"requestedReviewer": {"__typename": "User", "login": r}} for r in requests]
                                + [{"requestedReviewer": t and {"__typename": "Team", "slug": t.split("/")[1],
                                                                "combinedSlug": t}} for t in teams]},
             "reviews": page(list(reviews)), "latestReviews": {"nodes": []},
@@ -683,6 +696,7 @@ class Reviewed(unittest.TestCase):
 
 
 TEAMS = CONFIG.replace("merged_days = 7", 'merged_days = 7\nreview_teams = ["acme/Reviewers", "acme/infra"]')
+AT = "2026-10-21T17:00:00Z"
 BAD_TEAM = json.dumps({"message": "Validation Failed", "status": "422", "errors": [
     {"message": '"acme/infra" is not a valid team name.', "resource": "Search", "field": "q", "code": "invalid"}]})
 
@@ -748,32 +762,87 @@ class ReviewTeams(unittest.TestCase):
         self.assertEqual((row["text"], row["detail"]), ("re-look: new commits", "key=review:acme/app#11@h2"),
                          "my own review to follow up, whatever the team does")
 
+    def test_a_pr_asked_of_me_is_mine_even_when_the_personal_search_failed(self):
+        both = detail(9, author="teammate", requests=[ME], teams=["acme/reviewers"])
+        gh = fake(team=[9], details={**DETAILS, 9: both})
+        found = gh.rest["search"]
+        gh.rest["search"] = lambda query, pg: Fail() if "user-review-requested:" in query else found(query, pg)
+        rc, out = scan(gh, config=TEAMS)
+        self.assertEqual(rc, 3, out)
+        self.assertEqual([r.split(" updated")[0] for r in section(out, "INBOUND")], ["acme/app#9 by teammate"])
+
+    def test_a_head_i_reviewed_is_not_inbound_though_the_team_is_still_asked(self):
+        """My review ends no request of a team I am not on: INBOUND once listed the head every tick."""
+        outs, rows, _, _ = scans(lambda i: fake(team=[11], details={**DETAILS, 11: self.teamed(
+            reviews=[rv(ME, "COMMENTED", AT)] if i else [])}), n=3, config=TEAMS)
+        self.assertEqual([[r.split()[0] for r in section(o, "INBOUND")] for o in outs],
+                         [["acme/app#9", "acme/app#11"], ["acme/app#9"], ["acme/app#9"]])
+        self.assertEqual([r["text"] for r in rows if r["ref"].endswith("/11")],
+                         ["review requested via acme/reviewers", "review posted at the head"])
+
     def after(self, second, first=None, team=()):
         """The second scan's output and every row, the PR asked of a team in the first scan and `second` after."""
-        def gh(i):
-            return fake(team=[11] if i == 0 else list(team),
-                        details={**DETAILS, 11: (first or self.teamed()) if i == 0 else second})
-        outs, rows, _, _ = scans(gh, n=2, config=TEAMS)
+        outs, rows, _, _ = scans(lambda i: fake(team=list(team) if i else [11], details={
+            **DETAILS, 11: second if i else first or self.teamed()}), n=2, config=TEAMS)
         todo = next(r for r in rows if r["kind"] == "todo" and r["ref"].endswith("/11"))
         self.assertNotIn("team-request-gone", outs[0])
         return outs[1], rows, todo
 
     def test_a_request_a_teammate_answered_is_offered_for_closing_and_not_closed(self):
         seen = self.teamed(teams=[], reviews=[
-            rv("bob", "COMMENTED", AFTER), rv("teammate", "COMMENTED", "2026-10-21T10:00:00Z", body="a reply")])
+            rv("carol", "APPROVED", "2026-10-21T17:03:00Z"), rv("bob", "COMMENTED", "2026-10-21T17:04:00Z"),
+            {**rv("ci[bot]", "COMMENTED", "2026-10-21T17:05:00Z"), "author": actor("ci[bot]", bot=True)},
+            rv("teammate", "COMMENTED", "2026-10-21T17:06:00Z", body="a reply")])
         out, rows, todo = self.after(seen)
         self.assertEqual((todo["text"], todo["detail"]),
                          ("review requested via acme/reviewers", "key=review:acme/app#11@h2 teams=acme/reviewers"))
-        self.assertIn("team-request-gone: 1: start no review; tell the user and offer to close each: "
-                      'hub.py log --kind done --corrects ID "team request ended"\n'
-                      f"  {todo['id']} acme/app#11: acme/reviewers is no longer asked; "
-                      f"last review by bob, COMMENTED {AFTER[:16]}Z\n", out)
+        self.assertIn("team-request-gone: 1: start no review; tell the user, ask whether to close or keep each, "
+                      f"and run that line\n  {todo['id']} acme/app#11: acme/reviewers is no longer asked; "
+                      "last review by bob, COMMENTED 2026-10-21T17:04Z\n"
+                      f"    close: hub.py log --kind done --corrects {todo['id']} \"team request ended\"\n", out)
         self.assertEqual([r for r in rows if r["kind"] == "done"], [], "the user closes it, not the scan")
 
     def test_a_request_nobody_answered_does_not_claim_a_review(self):
-        out, _, todo = self.after(self.teamed(teams=[]))
-        self.assertIn(f"  {todo['id']} acme/app#11: acme/reviewers is no longer asked; nobody has reviewed: "
-                      "withdrawn, or handed to someone", out)
+        for reviews in ([], [rv("carol", "COMMENTED", OLD)]):  # carol's is from before the team was asked
+            out, _, todo = self.after(self.teamed(teams=[], reviews=reviews))
+            self.assertIn(f"  {todo['id']} acme/app#11: acme/reviewers is no longer asked; nobody has reviewed since "
+                          "it was logged: withdrawn, or handed to someone", out)
+
+    def test_each_printed_line_settles_it(self):
+        """A todo the user kept was offered again every tick."""
+        for word, left in (("close:", []), ("keep: ", ["review requested, kept"])):
+            outs = []
+
+            def gh(i):
+                if i == 2:
+                    line = next(ln for ln in outs[1].splitlines() if ln.strip().startswith(word))
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        self.assertEqual(hub.main(shlex.split(line.split("hub.py ", 1)[1])), 0)
+                reviews = [rv(ME, "COMMENTED", AT)] if i == 3 else []
+                return fake(team=[] if i else [11], details={**DETAILS, 11: self.teamed(
+                    teams=[] if i else ["acme/reviewers"], reviews=reviews)})
+            with Env(now=NOW, config=TEAMS):
+                cfg = hub.load_config()
+
+                def open_():
+                    return [r["text"] for r in q.open_rows(cfg, "todo") if r["ref"].endswith("/11")]
+                for i in range(4):
+                    out = []
+                    q.scan(cfg, hub.Gh(runner=gh(i), pause=0), emit=out.append)
+                    outs.append("\n".join(out))
+                    if i == 2:
+                        self.assertEqual(open_(), left)
+                self.assertNotIn("team-request-gone", outs[2] + outs[3], word)
+                self.assertEqual(open_(), [], "my review closes a kept one")
+
+    def test_one_todo_a_pr_when_its_head_moves(self):
+        outs, rows, _, _ = scans(lambda i: fake(team=[11] if i < 2 else [], details={**DETAILS, 11: self.teamed(
+            head="h3" if i else "h2", teams=["acme/reviewers"] if i < 2 else [])}), n=3, config=TEAMS)
+        first, second = [r["id"] for r in rows if r["kind"] == "todo" and r["ref"].endswith("/11")]
+        self.assertEqual([(r["text"], r["corrects"]) for r in rows if r["kind"] == "done"],
+                         [("new commits: a later todo has it", first)])
+        self.assertIn("team-request-gone: 1: ", outs[2])
+        self.assertIn(f"\n  {second} acme/app#11: ", outs[2])
 
     def test_a_request_that_may_still_stand_is_not_offered(self):
         unread = self.teamed(teams=[None])
@@ -782,6 +851,7 @@ class ReviewTeams(unittest.TestCase):
                 ("another of my teams is asked now", self.teamed(teams=["acme/infra"]), None),
                 ("I am asked by name now", self.teamed(teams=[], requests=[ME.upper()]), None),
                 ("a reviewer GitHub did not name", unread, None),
+                ("more reviewers than one page", self.teamed(teams=[], requests=["bob"], more_requests=True), None),
                 ("the team was never readable, and one is asked", self.teamed(teams=["acme/everyone"]), unread)):
             out, _, _ = self.after(second, first)
             self.assertNotIn("team-request-gone", out, why)
@@ -789,7 +859,8 @@ class ReviewTeams(unittest.TestCase):
         self.assertIn("acme/app#11: the team is no longer asked", out)
 
     def test_my_review_or_a_merge_still_closes_it(self):
-        for second in (self.teamed(teams=[], reviews=[rv(ME, "COMMENTED", AFTER)]), self.teamed(teams=[], state="MERGED")):
+        for second in (self.teamed(teams=[], reviews=[rv(ME, "COMMENTED", AT)]), self.teamed(teams=[], state="MERGED"),
+                       self.teamed(teams=[], head="h3", reviews=[rv(ME, "COMMENTED", AT)])):  # then new commits
             out, rows, todo = self.after(second)
             self.assertNotIn("team-request-gone", out)
             self.assertIn(todo["id"], [r["corrects"] for r in rows if r["kind"] == "done"])

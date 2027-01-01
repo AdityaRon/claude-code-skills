@@ -2097,7 +2097,8 @@ class Gh:
                 if got is not None:
                     return got
                 why = (p.stderr or p.stdout or "").strip().splitlines()[-1:] or [f"exit {p.returncode}"]
-                why = ": ".join(x for x in (why[0], _api_errors(p.stdout)) if x)[:300]
+                more = _api_errors(p.stdout)  # for a graphql error, gh's stderr has it already
+                why = (why[0] + (f": {more}" if more not in why[0] else ""))[:300]
             if attempt < self.retries:
                 time.sleep(self.pause)
         raise GhError(f"gh {' '.join(args[:2])}: {why} (tried {self.retries + 1}x)")
