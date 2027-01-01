@@ -5,9 +5,10 @@
   queue.py check   the PRs the last scan listed, read again between ticks for the
                    panel (prs-checked.json); writes nothing else
 
-Sections: INBOUND (review requested from me personally, not through a team,
-drafts left out), REVIEWED (anyone's open PR whose head moved since my last
-review: a re-look, with the `compare` range), WATCHED (open PRs by watched
+Sections: INBOUND (review requested from me personally, or from a team
+github.review_teams names, marked `via org/team`; drafts left out), REVIEWED
+(anyone's open PR whose head moved since my last review: a re-look, with the
+`compare` range), WATCHED (open PRs by watched
 authors that I have not reviewed at their current head, requested or not,
 drafts left out), AWAITING (my open PRs with nothing new from anyone), OUTBOUND
 (activity on my PRs, open or merged within merged_days, newer than my last
@@ -25,7 +26,10 @@ work; a `blocked` row needing the user for a scheduled message that posted with
 no re-gate since the window opened, until a row corrects it. It closes a todo
 GitHub shows is done, a `routed` row whose PR merged or closed or whose ask was
 answered on it, and a `reviewed` row once the user approves or the PR merges,
-or turns it into a re-look when the head moves. It logs a `tick` row naming the
+or turns it into a re-look when the head moves. A team's request ends once any
+member reviews, so `team-request-gone:` names each open todo from one that
+ended, for the user to close or keep, unless they reviewed the PR or may still
+be asked. It logs a `tick` row naming the
 scheduled ticks since the previous scan that left no scan or tick row (a fire
 that fails before the session can act writes nothing), and records a full scan
 in tick.json when the plan is full and it does not end BLOCKED.
@@ -34,7 +38,7 @@ A scan that does not end BLOCKED replaces <state dir>/prs.json, which the panel
 reads: {"written_at": ISO, "reviewing": [PR], "authored": [PR]}, each PR
 {ref, url, title, author, head, ci, decision, merge, my_state, my_sha,
 approvals, changes_requested, unresolved, requested}, and requested_me on a
-reviewing one.
+reviewing one, true for a review_teams request too.
 
 A scan that prints BLOCKED (exit 3) means the queue is unknown, not empty.
 A scan still running from an earlier tick is killed first.
@@ -72,7 +76,7 @@ AUTHOR_OPEN = """query CommsAuthorOpen($login:String!,$cursor:String){user(login
 PR = """query CommsPR($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){
  pullRequest(number:$number){number url title state isDraft createdAt mergedAt headRefOid mergeStateStatus
   reviewDecision author{login}
-  reviewRequests(first:50){nodes{requestedReviewer{__typename ... on User{login} ... on Team{slug}
+  reviewRequests(first:50){pageInfo{hasNextPage} nodes{requestedReviewer{__typename ... on User{login} ... on Team{slug combinedSlug}
    ... on Bot{login} ... on Mannequin{login}}}}
   reviews(first:100){pageInfo{hasNextPage} nodes{author{login __typename} state body submittedAt commit{oid}}}
   comments(first:100){pageInfo{hasNextPage endCursor} nodes{author{login __typename} createdAt body}}
@@ -392,6 +396,57 @@ def requested_of(pr: dict) -> list[str]:
             ((n.get("requestedReviewer") or {}) for n in pr["reviewRequests"]["nodes"])]
 
 
+def teams_asked(pr: dict) -> set[str]:
+    """The teams a review is requested from, as org/team-slug in lower case."""
+    return {t.lower() for n in pr["reviewRequests"]["nodes"]
+            for t in [(n.get("requestedReviewer") or {}).get("combinedSlug")] if t}
+
+
+def teams_of(row: dict) -> list[str]:
+    """The teams whose request a todo was logged from, ["?"] when GitHub did not
+    say which, [] for a todo of mine."""
+    m = re.search(r"\bteams=(\S+)", row.get("detail") or "")
+    return m.group(1).split(",") if m else []
+
+
+def reviewers_unread(pr: dict) -> bool:
+    """A reviewer GitHub did not name, or left for a second page, may be any team."""
+    reqs = pr["reviewRequests"]
+    asked = [(n.get("requestedReviewer") or {}) for n in reqs["nodes"]]
+    return reqs["pageInfo"]["hasNextPage"] or any(not (a.get("login") or a.get("combinedSlug")) for a in asked)
+
+
+def team_request_gone(pr: dict, row: dict, me: str, teams: list[str]) -> str:
+    """What to say of a todo logged from a team's request that is no longer on
+    its open PR, '' while it may stand. GitHub drops the request once any member
+    reviews, a comment included, and also when someone withdraws it, so this
+    says what it saw and the user decides. A request to me keeps the todo mine,
+    and so does any review of mine: what is left to do is then my own follow-up,
+    which closes as one asked of me by name does."""
+    was = set(teams_of(row))
+    if not was or reviewers_unread(pr) or asked_by_name(pr, me) or my_last_review(pr, me):
+        return ""
+    still = teams_asked(pr)
+    # "?": the team was not readable when it was logged, so any team still asked may be it.
+    if still & (was | {t.lower() for t in teams}) or ("?" in was and still):
+        return ""
+    # A review from before the request did not end it. One made while the scan
+    # that logged the todo still ran may have: it logs last, within WALL_LIMIT.
+    since = hub.parse_time(row["ts"]) - dt.timedelta(seconds=WALL_LIMIT)
+    reviews = sorted((r for r in pr["reviews"]["nodes"] if r.get("state") != "PENDING" and not hub.is_bot(r.get("author"))
+                      and hub.login(r.get("author")) != hub.login(pr.get("author"))
+                      and hub.parse_time(r["submittedAt"]) >= since), key=lambda r: r["submittedAt"])
+    last = reviews[-1] if reviews else None
+    return ((f"{', '.join(sorted(was))} is" if "?" not in was else "the team is") + " no longer asked; "
+            + (f"last review by {hub.login(last.get('author')) or 'a deleted account'}, {last['state']} "
+               f"{last['submittedAt'][:16]}Z" if last
+               else "nobody has reviewed since it was logged: withdrawn, or handed to someone"))
+
+
+def asked_by_name(pr: dict, me: str) -> bool:
+    return any(hub.is_me(n.get("requestedReviewer"), me) for n in pr["reviewRequests"]["nodes"])
+
+
 def my_last_review(pr: dict, me: str) -> dict | None:
     mine = sorted((r for r in pr["reviews"]["nodes"] if hub.is_me(r.get("author"), me) and r.get("state") != "PENDING"),
                   key=lambda r: r.get("submittedAt") or "")
@@ -477,7 +532,7 @@ def check(cfg: dict, gh: hub.Gh, emit=print) -> int:
     return 0
 
 
-def watched_row(ref: str, pr: dict, me: str, requested: bool, updated: str, mark: dict | None = None) -> str | None:
+def watched_row(ref: str, pr: dict, me: str, requested: str, updated: str, mark: dict | None = None) -> str | None:
     """The WATCHED line for a PR by a watched author, or None when it is a draft
     or I already reviewed its current head, or re-looked it by hand (`mark`)."""
     if pr["isDraft"]:
@@ -489,11 +544,11 @@ def watched_row(ref: str, pr: dict, me: str, requested: bool, updated: str, mark
         return None
     last = mine[-1] if mine else None
     seen = f"{last['state']}@{((last.get('commit') or {}).get('oid') or '?')[:7]}" if last else "none"
-    return (f"{ref} by {hub.login(pr.get('author')) or '?'} requested={'yes' if requested else 'no'} head={head[:7]} "
+    return (f"{ref} by {hub.login(pr.get('author')) or '?'} requested={requested} head={head[:7]} "
             f"my-review={seen} updated {updated[:10]} {pr['title']!r}  {pr['url']}")
 
 
-def reviewed_row(ref: str, pr: dict, me: str, requested: bool, mark: dict | None = None) -> str | None:
+def reviewed_row(ref: str, pr: dict, me: str, requested: str, mark: dict | None = None) -> str | None:
     """The REVIEWED line for an open PR, anyone's, whose head moved since my last
     review: a re-look, a delta review of `compare` against my open threads. None
     when it is a draft, I never reviewed it, or my last review, or a re-look by
@@ -509,7 +564,7 @@ def reviewed_row(ref: str, pr: dict, me: str, requested: bool, mark: dict | None
         return None
     # A re-look by hand after my last review is where the next one starts.
     since = looked if looked and hub.parse_time(mark.get("at")) > hub.parse_time(last.get("submittedAt")) else sha
-    return (f"{ref} by {hub.login(pr.get('author')) or '?'} requested={'yes' if requested else 'no'} head={head[:7]} "
+    return (f"{ref} by {hub.login(pr.get('author')) or '?'} requested={requested} head={head[:7]} "
             f"my-review={last['state']}@{(sha or '?')[:7]}" + (f" re-looked@{since[:7]}" if since != sha else "")
             + f" compare={since or '?'}...{head} {pr['title']!r}  {pr['url']}")
 
@@ -639,7 +694,7 @@ def unregated_posts(cfg: dict, at: dt.datetime) -> list[dict]:
 def scan(cfg: dict, gh: hub.Gh, emit=print, wall_limit: float = WALL_LIMIT) -> int:
     wall0 = time.time()
     g = cfg["github"]
-    me, owners, authors = g["login"], g["owners"], g["watch_authors"]
+    me, owners, authors, teams = g["login"], g["owners"], g["watch_authors"], g["review_teams"]
     at = hub.now()
     cutoff = at - dt.timedelta(days=int(g["merged_days"]))
     blocked: list[str] = []
@@ -723,7 +778,7 @@ def scan(cfg: dict, gh: hub.Gh, emit=print, wall_limit: float = WALL_LIMIT) -> i
     emit(f"parked: {len(parked)}" + (f" ({' '.join(sorted(parked))}): left out of REVIEWED, WATCHED, AWAITING, DRIFT "
                                      "and the panel; INBOUND, OUTBOUND and ROUTE still show them" if parked else ""))
 
-    need = 3 + len(authors)
+    need = 3 + len(authors) + bool(teams)
     can_search = False
     try:
         res = gh.json(["api", "rate_limit"])["resources"]
@@ -741,10 +796,10 @@ def scan(cfg: dict, gh: hub.Gh, emit=print, wall_limit: float = WALL_LIMIT) -> i
         emit("search-quota: unknown")
         blocked.append(f"rate_limit unreadable, so no search was spent: {e}")
 
-    inbound, watched, reviewed, searched_open = [], [], [], None
+    inbound, by_team, watched, reviewed, searched_open = [], [], [], [], None
     if can_search:
         try:
-            # review-requested: alone counts a team's requests as mine.
+            # review-requested: alone counts every team's requests as mine.
             rows, _ = search(gh, f"is:pr is:open archived:false user-review-requested:{me} draft:false {scope(owners)}")
             inbound = sorted(rows, key=row_ref)
             # Every author, not only watch_authors. A thread reply on my own PR is a
@@ -772,6 +827,20 @@ def scan(cfg: dict, gh: hub.Gh, emit=print, wall_limit: float = WALL_LIMIT) -> i
                     emit(f"watched-xcheck: {a} has no open PR (search and graphql agree)")
         except (hub.GhError, Blocked) as e:
             blocked.append(str(e))
+    # On its own, and last: one team GitHub does not know, or does not show me,
+    # fails the whole search, which must not lose the personal rows too.
+    if can_search and teams:
+        try:
+            # A repeated qualifier matches any of its values.
+            rows, _ = search(gh, f"is:pr is:open archived:false draft:false -author:{me} "
+                                 f"{' '.join(f'team-review-requested:{t}' for t in teams)} {scope(owners)}")
+            mine_too = {row_ref(r) for r in inbound}
+            by_team = sorted((r for r in rows if row_ref(r) not in mine_too), key=row_ref)
+            emit(f"review-teams: {len(rows)} open asked of {', '.join(teams)}, {len(rows) - len(by_team)} of me too")
+        except (hub.GhError, Blocked) as e:
+            blocked.append(f"[github] review_teams in the config: {e}")
+    team_refs = {row_ref(r) for r in by_team}
+    inbound += by_team
 
     try:
         graph_open = my_open_graphql(gh, me, owners)
@@ -853,24 +922,47 @@ def scan(cfg: dict, gh: hub.Gh, emit=print, wall_limit: float = WALL_LIMIT) -> i
     if unknown:
         blocked.append(f"{len(unknown)} PR(s) could not be read")
 
+    # The personal search may have failed, or not know yet: the PR itself says.
+    team_refs = {ref for ref in team_refs if ref not in details or not asked_by_name(details[ref], me)}
+    # The search lags: a PR that asks no team any more is not INBOUND. One that
+    # asks some other team stays, as the search may know it by another name.
+    late = {ref for ref in team_refs if ref in details and not teams_asked(details[ref])
+             and not reviewers_unread(details[ref])}
+    if late:
+        emit(f"review-teams: left out {' '.join(sorted(late))}: the search still lists it, the PR asks no team any more")
+    team_refs, inbound_refs = team_refs - late, inbound_refs - late
+    inbound = [r for r in inbound if row_ref(r) not in late]
+
+    def asked(ref: str) -> str:
+        return "team" if ref in team_refs else "yes" if ref in inbound_refs else "no"
+
+    # The search says that one of the teams was asked, not which.
+    via = {ref: sorted(teams_asked(details[ref]) & {t.lower() for t in teams}) if ref in details else []
+           for ref in team_refs}
+
     # A PR in REVIEWED is a re-look, whether or not it was requested again or
     # its author is watched: one row, there.
     reviewed_rows = {}
     for ref in sorted((reviewed_refs | inbound_refs | set(watched_items)) - set(parked)):
-        row = reviewed_row(ref, details[ref], me, ref in inbound_refs, marks.get(ref)) if ref in details else None
+        row = reviewed_row(ref, details[ref], me, asked(ref), marks.get(ref)) if ref in details else None
         if row:
             reviewed_rows[ref] = row
     watched_rows = []
     for ref, r in watched_items.items():
         if ref in details and ref not in reviewed_rows and ref not in parked:
-            row = watched_row(ref, details[ref], me, ref in inbound_refs, r["updated_at"], marks.get(ref))
+            row = watched_row(ref, details[ref], me, asked(ref), r["updated_at"], marks.get(ref))
             if row:
                 watched_rows.append(row)
     # A re-request still pending on GitHub would list a head re-looked by hand every tick.
     looked = {ref for ref in inbound_refs if ref in details and my_last_review(details[ref], me)
               and (marks.get(ref) or {}).get("sha") == details[ref]["headRefOid"]}
+    # My review does not end the request of a team I am not on, and the same head
+    # would be reviewed again every tick.
+    looked |= {ref for ref in team_refs if ref in details
+               and ((my_last_review(details[ref], me) or {}).get("commit") or {}).get("oid") == details[ref]["headRefOid"]}
     sections = [
-        ("INBOUND", [f"{row_ref(r)} by {r['user']['login']} updated {r['updated_at'][:10]} {r['title']!r}  {r['html_url']}"
+        ("INBOUND", [f"{row_ref(r)} by {r['user']['login']}{via_text(via, row_ref(r))} updated {r['updated_at'][:10]} "
+                     f"{r['title']!r}  {r['html_url']}"
                      for r in inbound if row_ref(r) not in set(reviewed_rows) | looked]),
         ("REVIEWED", list(reviewed_rows.values())),
         ("WATCHED", watched_rows),
@@ -886,7 +978,7 @@ def scan(cfg: dict, gh: hub.Gh, emit=print, wall_limit: float = WALL_LIMIT) -> i
         blocked.append(f"the scan took more than {wall_limit:g}s of wall-clock time (the machine slept?); "
                        "what it read may be stale")
     remember(cfg, emit, details, me, route, inbound_refs - set(reviewed_rows) - looked, reviewed_rows, todo, waiting,
-             routed_, refs & set(details))
+             routed_, refs & set(details), via)
     if blocked:
         emit("prs: not written (BLOCKED); the panel keeps the last scan's, with its age")
     else:
@@ -918,13 +1010,20 @@ def scan(cfg: dict, gh: hub.Gh, emit=print, wall_limit: float = WALL_LIMIT) -> i
     return 0
 
 
+def via_text(via: dict[str, list[str]], ref: str) -> str:
+    """" via org/team" for a PR asked of a team and not of me, else ''."""
+    return f" via {', '.join(via[ref]) or 'a team'}" if ref in via else ""
+
+
 def remember(cfg: dict, emit, details: dict, me: str, route: list[dict], to_review: set[str], relook: dict,
-             todo: list[dict], waiting: list[dict], routed: list[dict] = (), classified: set[str] = frozenset()) -> None:
+             todo: list[dict], waiting: list[dict], routed: list[dict] = (), classified: set[str] = frozenset(),
+             via: dict[str, list[str]] | None = None) -> None:
     """Write the tick's work to the log before the session starts it, so a
     compaction mid-tick resumes from disk (one once rebuilt the PR state and
     lost an ask), and close what GitHub shows is done. `classified`: the PRs
-    whose asks this scan read, so an ask missing from `route` is answered."""
-    keys, new, closed = logged_keys(cfg), [], []
+    whose asks this scan read, so an ask missing from `route` is answered. `via`:
+    the PRs asked of a team and not of me, with the teams."""
+    keys, new, closed, gone, via, moved = logged_keys(cfg), [], [], [], via or {}, set()
     route_keys = set()
     for r in route:
         key = f"route:{r['ref']}:{r['who']}@{r['at']}"
@@ -937,8 +1036,11 @@ def remember(cfg: dict, emit, details: dict, me: str, route: list[dict], to_revi
             continue
         key = f"review:{ref}@{details[ref]['headRefOid'][:7]}"
         if key not in keys:
-            new.append(hub.log_event(cfg, "todo", "re-look: new commits" if ref in relook else "review requested",
-                                     ref=details[ref]["url"], detail=f"key={key}"))
+            moved.add(ref)
+            team = ref in via and ref not in relook
+            new.append(hub.log_event(cfg, "todo", "re-look: new commits" if ref in relook
+                                     else "review requested" + via_text(via, ref), ref=details[ref]["url"],
+                                     detail=f"key={key}" + (f" teams={','.join(via[ref]) or '?'}" if team else "")))
     for r in todo:
         key = key_of(r)
         pr = details.get(todo_ref(r))
@@ -952,7 +1054,16 @@ def remember(cfg: dict, emit, details: dict, me: str, route: list[dict], to_revi
             # Only a PR whose asks this scan read: one fetched for its state alone
             # (a todo's extra ref) has no ROUTE rows, which says nothing.
             why = "answered on the PR"
+        elif teams_of(r) and todo_ref(r) in moved:
+            why = "new commits: a later todo has it"
         else:
+            ended = team_request_gone(pr, r, me, cfg["github"]["review_teams"])
+            if ended:
+                # Kept, it is a todo of the user's own: the same key, and no teams to ask about again.
+                gone += [f"{r['id']} {todo_ref(r)}: {ended}",
+                         f"  close: hub.py log --kind done --corrects {r['id']} \"team request ended\"",
+                         f"  keep:  hub.py log --kind todo --corrects {r['id']} --ref {pr['url']} --detail \"key={key}\" "
+                         "\"review requested, kept\""]
             continue
         closed.append(hub.log_event(cfg, "done", why, ref=pr["url"], corrects=r["id"]))
     for r in waiting:
@@ -988,6 +1099,11 @@ def remember(cfg: dict, emit, details: dict, me: str, route: list[dict], to_revi
             continue
         closed.append(hub.log_event(cfg, "returned", why, ref=hub.routed_link(r) or pr["url"], who=r.get("who") or "",
                                     corrects=r["id"]))
+    if gone:
+        emit(f"team-request-gone: {len(gone) // 3}: start no review; tell the user, ask whether to close or keep each, "
+             "and run that line")
+        for line in gone:
+            emit(f"  {line}")
     emit(f"logged: {len(new)} in-flight" + (f" ({' '.join(x['id'] for x in new)})" if new else "")
          + f", {len(closed)} closed" + (f" ({' '.join(x['corrects'] for x in closed)})" if closed else ""))
 

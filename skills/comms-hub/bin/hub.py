@@ -189,6 +189,15 @@ def load_config(explicit: str | None = None) -> dict:
         raise ConfigError(f"{path}: github.owners needs at least one org or user, such as your login")
     gh.setdefault("watch_repos", [])
     gh.setdefault("watch_authors", [])
+    # A malformed entry is a 422 each tick, and a team outside owners finds
+    # nothing, which reads as no requests: the search is limited to owners.
+    teams = gh.setdefault("review_teams", [])
+    if not isinstance(teams, list) or not all(isinstance(t, str) and re.fullmatch(r"[\w-]+/[\w.-]+", t) for t in teams):
+        raise ConfigError(f'{path}: github.review_teams must list teams as "org/team-slug", not {teams!r}')
+    outside = [t for t in teams if t.split("/")[0].lower() not in {str(o).lower() for o in gh["owners"]}]
+    if outside:
+        raise ConfigError(f"{path}: github.review_teams {', '.join(outside)}: the org is not in github.owners, which "
+                          "limits every search, so the team's requests would never show; add the org to owners")
     gh.setdefault("merged_days", 7)
     gh.setdefault("bots", [])
     gh.setdefault("review_max_chars", MAX_CHARS)
@@ -2051,6 +2060,18 @@ def _run_gh(args: list[str], timeout: float) -> subprocess.CompletedProcess:
     return subprocess.run(["gh", *args], capture_output=True, text=True, timeout=timeout)
 
 
+def _api_errors(out: str) -> list[str]:
+    """The messages in an error body, each once. gh's stderr says only
+    "Validation Failed (HTTP 422)"; what failed, such as the team a search does
+    not know, is in the body it prints on stdout (measured 2026-12-31)."""
+    try:
+        errors = json.loads(out or "").get("errors")
+    except (ValueError, AttributeError):
+        return []
+    found = [e.get("message") if isinstance(e, dict) else e for e in errors] if isinstance(errors, list) else []
+    return list(dict.fromkeys(m for m in found if m and isinstance(m, str)))
+
+
 class Gh:
     """Every gh call: a timeout and one retry. Tests pass `runner`."""
 
@@ -2077,7 +2098,8 @@ class Gh:
                 if got is not None:
                     return got
                 why = (p.stderr or p.stdout or "").strip().splitlines()[-1:] or [f"exit {p.returncode}"]
-                why = why[0][:300]
+                more = [m for m in _api_errors(p.stdout) if m not in why[0]]  # a graphql error is in gh's stderr too
+                why = ": ".join([why[0]] + ["; ".join(more)] * bool(more))[:300]
             if attempt < self.retries:
                 time.sleep(self.pause)
         raise GhError(f"gh {' '.join(args[:2])}: {why} (tried {self.retries + 1}x)")

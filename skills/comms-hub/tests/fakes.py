@@ -40,10 +40,12 @@ tz = "America/Los_Angeles"
 
 
 class Fail:
-    """A handler result that makes gh exit non-zero."""
+    """A handler result that makes gh exit non-zero. `body` is what gh prints on
+    stdout: a REST error's JSON."""
 
-    def __init__(self, msg="HTTP 502"):
+    def __init__(self, msg="HTTP 502", body=""):
         self.msg = msg
+        self.body = body
 
 
 class FakeGh:
@@ -103,7 +105,7 @@ class FakeGh:
         if isinstance(res, BaseException):
             raise res
         if isinstance(res, Fail):
-            return subprocess.CompletedProcess(args, 1, "", res.msg)
+            return subprocess.CompletedProcess(args, 1, res.body, res.msg)
         body = wrap(res) if wrap else res
         return subprocess.CompletedProcess(args, 0, json.dumps(body), "")
 

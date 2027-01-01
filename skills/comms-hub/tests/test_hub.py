@@ -18,6 +18,14 @@ Mutations (run.py --mutate applies each and expects this file to fail):
   post-before-tick-ok: hub.py: `if q["post_at"] <= first:` => `if False:`
   first-tick-on-the-hour: hub.py: `first = f"{a['start'][:2]}:{TICK_MINUTE:02d}"` => `first = a["start"]`
   placeholders-ok: hub.py: `if left:` => `if False:`
+  team-shape-unchecked: hub.py: `if not isinstance(teams, list) or not all(` => `if False and not all(`
+  team-outside-owners-ok: hub.py: `    if outside:` => `    if False:`
+  team-owner-case: hub.py: `if t.split("/")[0].lower() not in` => `if t.split("/")[0] not in`
+  gh-body-unread: hub.py: `why = ": ".join([why[0]] + ["; ".join(more)] * bool(more))[:300]` => `why = why[0][:300]`
+  gh-body-not-text: hub.py: `if m and isinstance(m, str)))` => `if m))`
+  gh-body-not-list: hub.py: `for e in errors] if isinstance(errors, list) else []` => `for e in errors or []]`
+  gh-body-repeats: hub.py: `return list(dict.fromkeys(m for m in found` => `return list((m for m in found`
+  gh-body-twice: hub.py: `for m in _api_errors(p.stdout) if m not in why[0]]` => `for m in _api_errors(p.stdout)]`
   tz-optional: hub.py: `if not q.get("tz"):` => `if False:`
   bad-time-ok: hub.py: `dt.time.fromisoformat(q[k])` => `pass`
   queued-hidden: hub.py: `started = started or "~"  # queued, not started: newer than any run that has` => `pass`
@@ -252,6 +260,25 @@ class GhRunner(unittest.TestCase):
             hub.Gh(runner=fake, pause=0).json(["api", "rate_limit"])
         self.assertEqual(len(fake.calls), 2)
 
+    def test_what_github_said_was_wrong_is_in_the_error(self):
+        """gh's stderr stops at "Validation Failed (HTTP 422)"; the reason is on its stdout."""
+        def why(body):
+            fake = FakeGh(rest={"rate_limit": Fail("gh: Validation Failed (HTTP 422)", body=body)})
+            with self.assertRaises(hub.GhError) as got:
+                hub.Gh(runner=fake, pause=0).json(["api", "rate_limit"])
+            return str(got.exception)
+        plain = "gh api rate_limit: gh: Validation Failed (HTTP 422) (tried 2x)"
+        self.assertEqual(why('{"errors": [{"message": "no such team"}, {"code": "x"}, "and this"]}'),
+                         plain.replace(" (tried", ": no such team; and this (tried"))
+        self.assertEqual(why('{"errors": [{"message": "Validation Failed"}]}'), plain, "said once")
+        self.assertEqual(why('{"errors": [{"message": "no such repo"}, {"message": "Validation Failed"}]}'),
+                         plain.replace(" (tried", ": no such repo (tried"), "each said once")
+        self.assertEqual(why('{"errors": [{"message": "a team"}, {"message": "a team"}]}'),
+                         plain.replace(" (tried", ": a team (tried"), "and not twice")
+        for body in ("", "<html>", "[]", '{"errors": null}', '{"errors": [7]}', '{"errors": [{"code": "x"}]}',
+                     '{"errors": [{"message": 7}, {"message": {"a": 1}}, null]}', '{"errors": "not a list"}'):
+            self.assertEqual(why(body), plain, body)
+
 
 class QuietHours(unittest.TestCase):
     cfg = {"quiet_hours": {"start": "19:00", "post_at": "08:30", "tz": "America/Los_Angeles"},
@@ -377,6 +404,19 @@ class Config(unittest.TestCase):
         with Env(config='[github]\nlogin = "x"\nowners = ["a"]\n[quiet_hours]\ntz = "Mars/Olympus"\n'):
             with self.assertRaisesRegex(hub.ConfigError, "IANA"):
                 hub.load_config()
+
+    def test_review_teams_are_teams_of_an_owner(self):
+        def load(value):
+            with Env(config=CONFIG.replace("merged_days = 7", f"merged_days = 7\nreview_teams = {value}")):
+                return hub.load_config()["github"]["review_teams"]
+        with Env():
+            self.assertEqual(hub.load_config()["github"]["review_teams"], [])
+        self.assertEqual(load('["ACME/re-viewers", "acme/infra.ops"]'), ["ACME/re-viewers", "acme/infra.ops"])
+        for bad in ('"acme/reviewers"', '["reviewers"]', '["@acme/reviewers"]', '["acme/a b"]', "[7]"):
+            with self.assertRaisesRegex(hub.ConfigError, "github.review_teams must list teams"):
+                load(bad)
+        with self.assertRaisesRegex(hub.ConfigError, "github.review_teams other/infra: the org is not in github.owners"):
+            load('["acme/reviewers", "other/infra"]')
 
     def test_the_ack_reaction_is_an_emoji_name(self):
         with Env(config=CONFIG.replace('my_user_id = "user-me"', 'my_user_id = "user-me"\nack_reaction = "a b"')):
