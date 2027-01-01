@@ -2060,15 +2060,15 @@ def _run_gh(args: list[str], timeout: float) -> subprocess.CompletedProcess:
     return subprocess.run(["gh", *args], capture_output=True, text=True, timeout=timeout)
 
 
-def _api_errors(out: str) -> str:
-    """The messages in a REST error body, '' when it holds none. gh's stderr says only "Validation
+def _api_errors(out: str) -> list[str]:
+    """The messages in an error body. gh's stderr says only "Validation
     Failed (HTTP 422)"; what failed, such as the team a search does not know, is
     in the body it prints on stdout (measured 2026-12-31)."""
     try:
         errors = json.loads(out or "").get("errors") or []
-        return "; ".join(m for m in (e if isinstance(e, str) else e.get("message") for e in errors) if m)
+        return [m for m in (e if isinstance(e, str) else e.get("message") for e in errors) if m]
     except (ValueError, AttributeError, TypeError):
-        return ""
+        return []
 
 
 class Gh:
@@ -2097,8 +2097,8 @@ class Gh:
                 if got is not None:
                     return got
                 why = (p.stderr or p.stdout or "").strip().splitlines()[-1:] or [f"exit {p.returncode}"]
-                more = _api_errors(p.stdout)  # for a graphql error, gh's stderr has it already
-                why = (why[0] + (f": {more}" if more not in why[0] else ""))[:300]
+                more = [m for m in _api_errors(p.stdout) if m not in why[0]]  # a graphql error is in gh's stderr too
+                why = ": ".join([why[0]] + ["; ".join(more)] * bool(more))[:300]
             if attempt < self.retries:
                 time.sleep(self.pause)
         raise GhError(f"gh {' '.join(args[:2])}: {why} (tried {self.retries + 1}x)")

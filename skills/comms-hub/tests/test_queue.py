@@ -54,9 +54,9 @@ Mutations (run.py --mutate applies each and expects this file to fail):
   teams-relook-as-mine: queue.py: `return "team" if ref in team_refs else` => `return`
   team-todo-untagged: queue.py: `team = ref in via and ref not in relook` => `team = False`
   team-gone-unsaid: queue.py: `if ended:` => `if False:`
-  team-gone-personal: queue.py: `["hasNextPage"] or asked_by_name(pr, me)` => `["hasNextPage"]`
-  team-gone-second-page: queue.py: `if (not was or reqs["pageInfo"]["hasNextPage"] or` => `if (not was or`
-  team-gone-unreadable: queue.py: `or any(not (a.get("login") or a.get("combinedSlug")) for a in asked)):` => `):`
+  team-gone-personal: queue.py: `reviewers_unread(pr) or asked_by_name(pr, me):` => `reviewers_unread(pr):`
+  team-gone-second-page: queue.py: `return reqs["pageInfo"]["hasNextPage"] or any(` => `return any(`
+  team-gone-unreadable: queue.py: ` or any(not (a.get("login") or a.get("combinedSlug")) for a in asked)` => ``
   team-gone-other-team: queue.py: `if still & (was | {t.lower() for t in teams})` => `if still & was`
   team-gone-while-asked: queue.py: `if still & (was | {t.lower() for t in teams})` => `if set()`
   team-gone-unknown-team: queue.py: ` or ("?" in was and still):` => `:`
@@ -69,7 +69,13 @@ Mutations (run.py --mutate applies each and expects this file to fail):
   team-kept-asked-again: queue.py: `--detail \"key={key}\" "` => `--detail \"{r['detail']}\" "`
   team-row-named-as-team: queue.py: `if ref not in details or not asked_by_name(details[ref], me)}` => `}`
   team-head-reviewed-again: queue.py: `looked |= {ref for ref in team_refs if` => `_ = {ref for ref in team_refs if`
-  team-todo-of-my-review: queue.py: `elif teams_of(r) and my_last_review(pr, me):` => `elif False:`
+  team-todo-of-my-review: queue.py: `elif teams_of(r) and my_last_review(pr, me) \` => `elif False \`
+  team-todo-of-my-old-review: queue.py: `and hub.parse_time(my_last_review(pr, me)["submittedAt"]) >= logged_from(r):` => `and True:`
+  team-ended-still-inbound: queue.py: `inbound = [r for r in inbound if row_ref(r) not in late]` => `pass`
+  team-ended-still-todo: queue.py: `team_refs, inbound_refs = team_refs - late, inbound_refs - late` => `pass`
+  team-other-name-dropped: queue.py: `if ref in details and not teams_asked(details[ref])
+` => `if ref in details and not teams_asked(details[ref]) & {t.lower() for t in teams}
+`
   team-todo-per-head: queue.py: `elif teams_of(r) and todo_ref(r) in moved:` => `elif False:`
   relook-still-reviewed: queue.py: `if not last or head in (sha, looked):` => `if not last or sha == head:`
   relook-compare-from-review: queue.py: `since = looked if looked and hub.parse_time(mark.get("at")) > hub.parse_time(last.get("submittedAt")) else sha` => `since = sha`
@@ -864,6 +870,25 @@ class ReviewTeams(unittest.TestCase):
             out, rows, todo = self.after(second)
             self.assertNotIn("team-request-gone", out)
             self.assertIn(todo["id"], [r["corrects"] for r in rows if r["kind"] == "done"])
+
+    def test_my_review_from_before_the_request_closes_nothing(self):
+        """Parked, so no re-look: its todo was closed as reviewed on a review of an older head."""
+        old = self.teamed(reviews=[rv(ME, "COMMENTED", OLD, oid="h1")])
+        outs, rows, _, _ = scans(lambda i: fake(team=[11], details={**DETAILS, 11: old}), n=2, config=TEAMS,
+                                 before=lambda cfg, state: hub.main(["park", "acme/app#11", "later"]))
+        self.assertIn("parked: 1 (acme/app#11)", outs[0])
+        self.assertIn("review requested via acme/reviewers", [r["text"] for r in rows])
+        self.assertEqual([r for r in rows if r["kind"] == "done"], [])
+
+    def test_a_pr_the_search_lists_late_is_not_inbound(self):
+        done = self.teamed(teams=[], reviews=[rv("bob", "COMMENTED", RECENT)])
+        outs, rows, _, _ = scans(lambda i: fake(team=[11, 12], details={
+            **DETAILS, 11: done, 12: self.teamed(teams=["acme/renamed"])}), config=TEAMS)
+        self.assertEqual([r.split(" updated")[0] for r in section(outs[0], "INBOUND")],
+                         ["acme/app#9 by teammate", "acme/app#12 by teammate via a team"])
+        self.assertIn("review-teams: left out acme/app#11: the search still lists it", outs[0])
+        self.assertEqual([r["text"] for r in rows if r["kind"] == "todo" and "via" in r["text"]],
+                         ["review requested via a team"], "the other one's alone")
 
     def test_a_personal_todo_is_never_offered(self):
         outs, _, _, _ = scans(lambda i: fake(team=[], details={**DETAILS, 9: detail(9, author="teammate")}), n=2,

@@ -408,24 +408,31 @@ def teams_of(row: dict) -> list[str]:
     return m.group(1).split(",") if m else []
 
 
+def logged_from(row: dict) -> dt.datetime:
+    """When the scan that logged a row can have begun: it logs at its end, and may take WALL_LIMIT."""
+    return hub.parse_time(row["ts"]) - dt.timedelta(seconds=WALL_LIMIT)
+
+
+def reviewers_unread(pr: dict) -> bool:
+    """A reviewer GitHub did not name, or left for a second page, may be any team."""
+    reqs = pr["reviewRequests"]
+    asked = [(n.get("requestedReviewer") or {}) for n in reqs["nodes"]]
+    return reqs["pageInfo"]["hasNextPage"] or any(not (a.get("login") or a.get("combinedSlug")) for a in asked)
+
+
 def team_request_gone(pr: dict, row: dict, me: str, teams: list[str]) -> str:
     """What to say of a todo logged from a team's request that is no longer on
     its open PR, '' while it may stand. GitHub drops the request once any member
     reviews, a comment included, and also when someone withdraws it, so this
-    says what it saw and the user decides. A reviewer GitHub did not name, or
-    left for a second page, may be the team; a request to me keeps the todo mine."""
-    was, reqs = set(teams_of(row)), pr["reviewRequests"]
-    asked = [(n.get("requestedReviewer") or {}) for n in reqs["nodes"]]
-    if (not was or reqs["pageInfo"]["hasNextPage"] or asked_by_name(pr, me)
-            or any(not (a.get("login") or a.get("combinedSlug")) for a in asked)):
+    says what it saw and the user decides. A request to me keeps the todo mine."""
+    was = set(teams_of(row))
+    if not was or reviewers_unread(pr) or asked_by_name(pr, me):
         return ""
     still = teams_asked(pr)
     # "?": the team was not readable when it was logged, so any team still asked may be it.
     if still & (was | {t.lower() for t in teams}) or ("?" in was and still):
         return ""
-    # A review from before the request did not end it. The todo is logged at the
-    # end of a scan, which may take WALL_LIMIT.
-    since = hub.parse_time(row["ts"]) - dt.timedelta(seconds=WALL_LIMIT)
+    since = logged_from(row)  # a review from before the request did not end it
     reviews = sorted((r for r in pr["reviews"]["nodes"] if r.get("state") != "PENDING" and not hub.is_bot(r.get("author"))
                       and hub.login(r.get("author")) != hub.login(pr.get("author"))
                       and hub.parse_time(r["submittedAt"]) >= since), key=lambda r: r["submittedAt"])
@@ -917,6 +924,14 @@ def scan(cfg: dict, gh: hub.Gh, emit=print, wall_limit: float = WALL_LIMIT) -> i
 
     # The personal search may have failed, or not know yet: the PR itself says.
     team_refs = {ref for ref in team_refs if ref not in details or not asked_by_name(details[ref], me)}
+    # The search lags: a PR that asks no team any more is not INBOUND. One that
+    # asks some other team stays, as the search may know it by another name.
+    late = {ref for ref in team_refs if ref in details and not teams_asked(details[ref])
+             and not reviewers_unread(details[ref])}
+    if late:
+        emit(f"review-teams: left out {' '.join(sorted(late))}: the search still lists it, the PR asks no team any more")
+    team_refs, inbound_refs = team_refs - late, inbound_refs - late
+    inbound = [r for r in inbound if row_ref(r) not in late]
 
     def asked(ref: str) -> str:
         return "team" if ref in team_refs else "yes" if ref in inbound_refs else "no"
@@ -1039,7 +1054,8 @@ def remember(cfg: dict, emit, details: dict, me: str, route: list[dict], to_revi
             # Only a PR whose asks this scan read: one fetched for its state alone
             # (a todo's extra ref) has no ROUTE rows, which says nothing.
             why = "answered on the PR"
-        elif teams_of(r) and my_last_review(pr, me):
+        elif teams_of(r) and my_last_review(pr, me) \
+                and hub.parse_time(my_last_review(pr, me)["submittedAt"]) >= logged_from(r):
             why = "you reviewed it"  # new commits since are a re-look, with its own todo
         elif teams_of(r) and todo_ref(r) in moved:
             why = "new commits: a later todo has it"
