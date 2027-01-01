@@ -823,7 +823,7 @@ class ReviewTeams(unittest.TestCase):
 
     def test_a_pr_i_reviewed_is_followed_up_as_one_asked_of_me(self):
         """A review of mine leaves a re-look of mine, which "start no review" contradicted, whether or not the
-        scan's searches showed it: at the logged head or a later one, its commit gone, parked, no quota left."""
+        scan's searches showed it: at the logged head or a later one, its commit gone, no quota left."""
         for why, mine, over in (("the logged head", rv(ME, "COMMENTED", AT), {}),
                                 ("a later head", rv(ME, "COMMENTED", AT, oid="h3"), {}),
                                 ("a commit GitHub lost", rv(ME, "COMMENTED", AT, oid=None), {}),

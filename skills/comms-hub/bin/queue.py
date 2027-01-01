@@ -28,7 +28,8 @@ GitHub shows is done, a `routed` row whose PR merged or closed or whose ask was
 answered on it, and a `reviewed` row once the user approves or the PR merges,
 or turns it into a re-look when the head moves. A team's request ends once any
 member reviews, so `team-request-gone:` names each open todo from one that
-ended, for the user to close or keep. It logs a `tick` row naming the
+ended, for the user to close or keep, unless they reviewed the PR or may still
+be asked. It logs a `tick` row naming the
 scheduled ticks since the previous scan that left no scan or tick row (a fire
 that fails before the session can act writes nothing), and records a full scan
 in tick.json when the plan is full and it does not end BLOCKED.
