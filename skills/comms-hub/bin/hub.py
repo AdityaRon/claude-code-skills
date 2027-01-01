@@ -2061,14 +2061,15 @@ def _run_gh(args: list[str], timeout: float) -> subprocess.CompletedProcess:
 
 
 def _api_errors(out: str) -> list[str]:
-    """The messages in an error body. gh's stderr says only "Validation
-    Failed (HTTP 422)"; what failed, such as the team a search does not know, is
-    in the body it prints on stdout (measured 2026-12-31)."""
+    """The messages in an error body, each once. gh's stderr says only
+    "Validation Failed (HTTP 422)"; what failed, such as the team a search does
+    not know, is in the body it prints on stdout (measured 2026-12-31)."""
     try:
-        errors = json.loads(out or "").get("errors") or []
-        return [m for m in (e if isinstance(e, str) else e.get("message") for e in errors) if m]
-    except (ValueError, AttributeError, TypeError):
+        errors = json.loads(out or "").get("errors")
+    except (ValueError, AttributeError):
         return []
+    found = [e.get("message") if isinstance(e, dict) else e for e in errors] if isinstance(errors, list) else []
+    return list(dict.fromkeys(m for m in found if m and isinstance(m, str)))
 
 
 class Gh:

@@ -408,11 +408,6 @@ def teams_of(row: dict) -> list[str]:
     return m.group(1).split(",") if m else []
 
 
-def logged_from(row: dict) -> dt.datetime:
-    """When the scan that logged a row can have begun: it logs at its end, and may take WALL_LIMIT."""
-    return hub.parse_time(row["ts"]) - dt.timedelta(seconds=WALL_LIMIT)
-
-
 def reviewers_unread(pr: dict) -> bool:
     """A reviewer GitHub did not name, or left for a second page, may be any team."""
     reqs = pr["reviewRequests"]
@@ -432,7 +427,9 @@ def team_request_gone(pr: dict, row: dict, me: str, teams: list[str]) -> str:
     # "?": the team was not readable when it was logged, so any team still asked may be it.
     if still & (was | {t.lower() for t in teams}) or ("?" in was and still):
         return ""
-    since = logged_from(row)  # a review from before the request did not end it
+    # A review from before the request did not end it. One made while the scan
+    # that logged the todo still ran may have: it logs last, within WALL_LIMIT.
+    since = hub.parse_time(row["ts"]) - dt.timedelta(seconds=WALL_LIMIT)
     reviews = sorted((r for r in pr["reviews"]["nodes"] if r.get("state") != "PENDING" and not hub.is_bot(r.get("author"))
                       and hub.login(r.get("author")) != hub.login(pr.get("author"))
                       and hub.parse_time(r["submittedAt"]) >= since), key=lambda r: r["submittedAt"])
@@ -1054,13 +1051,15 @@ def remember(cfg: dict, emit, details: dict, me: str, route: list[dict], to_revi
             # Only a PR whose asks this scan read: one fetched for its state alone
             # (a todo's extra ref) has no ROUTE rows, which says nothing.
             why = "answered on the PR"
-        elif teams_of(r) and my_last_review(pr, me) \
-                and hub.parse_time(my_last_review(pr, me)["submittedAt"]) >= logged_from(r):
-            why = "you reviewed it"  # new commits since are a re-look, with its own todo
+        elif teams_of(r) and any(hub.is_me(v.get("author"), me) and v.get("state") != "PENDING" and
+                                 ((v.get("commit") or {}).get("oid") or "").startswith(key.rsplit("@", 1)[1])
+                                 for v in pr["reviews"]["nodes"]):
+            why = "you reviewed that head"  # new commits since are a re-look, with its own todo
         elif teams_of(r) and todo_ref(r) in moved:
             why = "new commits: a later todo has it"
         else:
-            ended = team_request_gone(pr, r, me, cfg["github"]["review_teams"])
+            # My own re-look is due whatever the team does.
+            ended = todo_ref(r) not in relook and team_request_gone(pr, r, me, cfg["github"]["review_teams"])
             if ended:
                 # Kept, it is a todo of the user's own: the same key, and no teams to ask about again.
                 gone += [f"{r['id']} {todo_ref(r)}: {ended}",

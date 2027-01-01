@@ -69,8 +69,11 @@ Mutations (run.py --mutate applies each and expects this file to fail):
   team-kept-asked-again: queue.py: `--detail \"key={key}\" "` => `--detail \"{r['detail']}\" "`
   team-row-named-as-team: queue.py: `if ref not in details or not asked_by_name(details[ref], me)}` => `}`
   team-head-reviewed-again: queue.py: `looked |= {ref for ref in team_refs if` => `_ = {ref for ref in team_refs if`
-  team-todo-of-my-review: queue.py: `elif teams_of(r) and my_last_review(pr, me) \` => `elif False \`
-  team-todo-of-my-old-review: queue.py: `and hub.parse_time(my_last_review(pr, me)["submittedAt"]) >= logged_from(r):` => `and True:`
+  team-todo-of-my-review: queue.py: `elif teams_of(r) and any(hub.is_me(` => `elif False and any(hub.is_me(`
+  team-todo-of-my-old-review: queue.py: `or "").startswith(key.rsplit("@", 1)[1])` => `or "").startswith("")`
+  team-todo-of-any-review: queue.py: `elif teams_of(r) and any(hub.is_me(v.get("author"), me) and` => `elif teams_of(r) and any(`
+  team-gone-over-relook: queue.py: `ended = todo_ref(r) not in relook and team_request_gone(` => `ended = team_request_gone(`
+  team-gone-scan-time: queue.py: `dt.timedelta(seconds=WALL_LIMIT)` => `dt.timedelta(seconds=0)`
   team-ended-still-inbound: queue.py: `inbound = [r for r in inbound if row_ref(r) not in late]` => `pass`
   team-ended-still-todo: queue.py: `team_refs, inbound_refs = team_refs - late, inbound_refs - late` => `pass`
   team-other-name-dropped: queue.py: `if ref in details and not teams_asked(details[ref])
@@ -814,6 +817,25 @@ class ReviewTeams(unittest.TestCase):
             self.assertIn(f"  {todo['id']} acme/app#11: acme/reviewers is no longer asked; nobody has reviewed since "
                           "it was logged: withdrawn, or handed to someone", out)
 
+    def test_a_review_made_while_the_scan_ran_is_named(self):
+        """The todo is logged at the scan's end, 17:00 here, and a scan may take 330 s."""
+        for at, said in (("2026-10-21T16:57:00Z", "last review by bob, COMMENTED 2026-10-21T16:57Z"),
+                         ("2026-10-21T16:54:00Z", "nobody has reviewed since it was logged")):
+            out, _, _ = self.after(self.teamed(teams=[], reviews=[rv("bob", "COMMENTED", at)]))
+            self.assertIn(said, out)
+
+    def test_my_relook_stands_though_the_team_is_not_asked(self):
+        """Unparked after a teammate answered: REVIEWED said to re-look it and this to start no review."""
+        def gh(i):
+            if i:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    hub.main(["unpark", "acme/app#11"])
+            return fake(team=[] if i else [11], reviewed=[(11, "teammate")], details={**DETAILS, 11: self.teamed(
+                teams=[] if i else ["acme/reviewers"], reviews=[rv(ME, "COMMENTED", OLD, oid="h1")])})
+        outs, _, _, _ = scans(gh, n=2, config=TEAMS, before=lambda cfg, state: hub.main(["park", "acme/app#11", "later"]))
+        self.assertIn("acme/app#11", [r.split()[0] for r in section(outs[1], "REVIEWED")])
+        self.assertNotIn("team-request-gone", outs[1])
+
     def test_each_printed_line_settles_it(self):
         """A todo the user kept was offered again every tick."""
         for word, left in (("close:", []), ("keep: ", ["review requested, kept"])):
@@ -873,7 +895,7 @@ class ReviewTeams(unittest.TestCase):
 
     def test_my_review_from_before_the_request_closes_nothing(self):
         """Parked, so no re-look: its todo was closed as reviewed on a review of an older head."""
-        old = self.teamed(reviews=[rv(ME, "COMMENTED", OLD, oid="h1")])
+        old = self.teamed(reviews=[rv(ME, "COMMENTED", "2026-10-21T16:59:00Z", oid="h1")])
         outs, rows, _, _ = scans(lambda i: fake(team=[11], details={**DETAILS, 11: old}), n=2, config=TEAMS,
                                  before=lambda cfg, state: hub.main(["park", "acme/app#11", "later"]))
         self.assertIn("parked: 1 (acme/app#11)", outs[0])

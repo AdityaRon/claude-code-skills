@@ -22,6 +22,9 @@ Mutations (run.py --mutate applies each and expects this file to fail):
   team-outside-owners-ok: hub.py: `    if outside:` => `    if False:`
   team-owner-case: hub.py: `if t.split("/")[0].lower() not in` => `if t.split("/")[0] not in`
   gh-body-unread: hub.py: `why = ": ".join([why[0]] + ["; ".join(more)] * bool(more))[:300]` => `why = why[0][:300]`
+  gh-body-not-text: hub.py: `if m and isinstance(m, str)))` => `if m))`
+  gh-body-not-list: hub.py: `for e in errors] if isinstance(errors, list) else []` => `for e in errors or []]`
+  gh-body-repeats: hub.py: `return list(dict.fromkeys(m for m in found` => `return list((m for m in found`
   gh-body-twice: hub.py: `for m in _api_errors(p.stdout) if m not in why[0]]` => `for m in _api_errors(p.stdout)]`
   tz-optional: hub.py: `if not q.get("tz"):` => `if False:`
   bad-time-ok: hub.py: `dt.time.fromisoformat(q[k])` => `pass`
@@ -270,7 +273,10 @@ class GhRunner(unittest.TestCase):
         self.assertEqual(why('{"errors": [{"message": "Validation Failed"}]}'), plain, "said once")
         self.assertEqual(why('{"errors": [{"message": "no such repo"}, {"message": "Validation Failed"}]}'),
                          plain.replace(" (tried", ": no such repo (tried"), "each said once")
-        for body in ("", "<html>", "[]", '{"errors": null}', '{"errors": [7]}', '{"errors": [{"code": "x"}]}'):
+        self.assertEqual(why('{"errors": [{"message": "a team"}, {"message": "a team"}]}'),
+                         plain.replace(" (tried", ": a team (tried"), "and not twice")
+        for body in ("", "<html>", "[]", '{"errors": null}', '{"errors": [7]}', '{"errors": [{"code": "x"}]}',
+                     '{"errors": [{"message": 7}, {"message": {"a": 1}}, null]}', '{"errors": "not a list"}'):
             self.assertEqual(why(body), plain, body)
 
 
